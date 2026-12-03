@@ -1,10 +1,44 @@
-<p align="center"><img src="build/icon.png" width="128" alt="Biểu tượng S Draw"></p>
+<p align="center"><img src="build/icon.png" width="112" alt="Biểu tượng S Draw"></p>
 
-# S Draw
+<h1 align="center">S Draw</h1>
 
-Phần mềm thiết kế nội thất mã nguồn mở cho Windows và macOS: bố trí phòng 2D, phác thảo vector, mẫu nội thất theo thông số (sofa, bàn, ghế, giường, kệ, tủ), xem 3D, bảng kê và xuất bản vẽ.
+<p align="center"><b>Phần mềm thiết kế nội thất mã nguồn mở, có AI.</b><br>Bố trí phòng 2D, dựng 3D, mẫu nội thất theo thông số, bảng kê và bản vẽ PDF/DXF, cho Windows và macOS.</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="Giấy phép AGPL-3.0" src="https://img.shields.io/badge/gi%E1%BA%A5y%20ph%C3%A9p-AGPL--3.0-0e7490"></a>
+  <img alt="macOS và Windows" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows-555">
+  <img alt="Trạng thái alpha" src="https://img.shields.io/badge/tr%E1%BA%A1ng%20th%C3%A1i-alpha-f59e0b">
+  <img alt="Electron và React" src="https://img.shields.io/badge/Electron%20%C2%B7%20React-47848F?logo=electron&logoColor=white">
+</p>
+
+<p align="center">
+  <a href="#tính-năng">Tính năng</a> ·
+  <a href="#cài-đặt">Cài đặt</a> ·
+  <a href="#cấu-hình-máy">Cấu hình máy</a> ·
+  <a href="#hệ-sinh-thái-socin">Hệ sinh thái Socin</a> ·
+  <a href="https://socin.org">socin.org</a>
+</p>
+
+<p align="center"><img src="docs/anh/dung-3d-cong-ai.png" width="860" alt="Dựng 3D phòng khách, bật cổng AI cho Claude"></p>
+
+---
+
+## S Draw dành cho ai
+
+- **Xưởng nội thất, thợ mộc, cửa hàng đồ gỗ:** bố trí phòng cho khách, ra bảng kê và bản vẽ để sản xuất.
+- **Người thiết kế nội thất:** phác thảo nhanh, dựng 3D, xuất OBJ/STL/GLB sang phần mềm khác.
+- **Người dùng AI:** cho Claude và các AI khác dựng hình, gán vật liệu, xuất file qua cổng MCP ngay trên máy.
+
+App chạy **ngoại tuyến** hoàn toàn, không cần tài khoản. Liên kết tài khoản [Socin](https://socin.org) khi muốn lưu mô hình dùng chung trong doanh nghiệp và đăng lên Store.
 
 > Trạng thái: alpha. Lõi dựng hình 3D đã có vẽ mặt, đẩy kéo, nhóm, phép khối, vật liệu, bản vẽ, cấu kiện dùng lại và cổng AI.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/anh/dung-tu-bo-cuc.png" alt="Dựng 3D từ bố cục phòng"><br><sub>Dựng 3D từ bố cục phòng: sàn, tường, đồ đạc thành nhóm</sub></td>
+    <td width="50%"><img src="docs/anh/day-keo-khoet-hoc.png" alt="Đẩy kéo khoét hốc"><br><sub>Đẩy kéo: khối nhô, hốc hoặc lỗ xuyên</sub></td>
+  </tr>
+</table>
 
 ## Tính năng
 
@@ -61,6 +95,17 @@ S Draw tự dò những công cụ dưới đây (Dựng 3D, Tạo hình bằng 
 
 Không cần cài gì thêm để dùng các phần còn lại. Tripo và Meshy cần tài khoản và khoá API riêng (hướng dẫn lấy khoá có trong app); khoá được mã hoá và chỉ lưu trên máy.
 
+## Cài đặt
+
+Hiện chưa có bộ cài phát hành sẵn trên GitHub; bạn build từ mã nguồn theo mục [Chạy và build](#chạy-và-build) bên dưới (khoảng 5 phút). Bộ cài Mac (Apple silicon) và Windows sẽ đăng ở mục Releases khi có bản ổn định.
+
+```bash
+git clone https://github.com/samuelmastercheef/SDraw.git
+cd SDraw
+npm install
+npm run dev
+```
+
 ## Chạy và build
 
 Cần Node 22 (khuyến nghị), git; trên Mac cần Xcode Command Line Tools để ký và đóng gói.
@@ -85,6 +130,16 @@ sketchup-plugin  Plugin cầu nối cho SketchUp (tuỳ chọn)
 ```
 
 Mọi kích thước tính bằng milimét.
+
+## Hệ sinh thái Socin
+
+S Draw là một phần của [Socin](https://socin.org), bộ công cụ cho người làm nội dung và doanh nghiệp nhỏ ở Việt Nam.
+
+| Sản phẩm | Là gì | Ở đâu |
+|---|---|---|
+| **Socin** | Nền tảng quản lý mạng xã hội, chăm sóc khách hàng, nội dung và live bán hàng trên web | [socin.org](https://socin.org) · [app.socin.org](https://app.socin.org) |
+| **Socin Studio** | Trợ lý AI chạy trên máy, gọi S Draw qua MCP (bật "Cho AI kết nối" trong S Draw) | [samuelmastercheef/Socin](https://github.com/samuelmastercheef/Socin) |
+| **S Draw** | Thiết kế nội thất 2D/3D có AI (repo này) | Bạn đang ở đây |
 
 ## Đóng góp
 
