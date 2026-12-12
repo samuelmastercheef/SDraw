@@ -1,6 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { registerAiGateway } from './aiGateway'
 import { registerGen3d } from './gen3dIpc'
+import { registerSwatches } from './swatches'
+import { registerMaterialLib } from './materialLib'
+import { registerBlenderRender } from './blenderRender'
+import { registerBlocks } from './blocks'
+import { registerHelperTools } from './helperTools'
+import { noteRecent, registerAssistant } from './assistant'
+import { registerLocalLlm } from './localLlm'
 import { watch, type FSWatcher } from 'node:fs'
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -140,6 +147,7 @@ function registerIpc(win: () => BrowserWindow | null): void {
     if (res.canceled || !path) return null
     const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown
     if (!isDoc(parsed)) throw new Error('Tệp không phải bản vẽ Sdraw AI hợp lệ')
+    void noteRecent(path)
     return { doc: parsed, path }
   })
 
@@ -157,6 +165,7 @@ function registerIpc(win: () => BrowserWindow | null): void {
       target = res.filePath
     }
     await writeFile(target, JSON.stringify(doc, null, 2), 'utf8')
+    void noteRecent(target)
     return target
   })
 
@@ -461,6 +470,7 @@ function registerExtraIpc(win: () => BrowserWindow | null): void {
       target = res.filePath
     }
     await writeFile(target, JSON.stringify(doc, null, 2), 'utf8')
+    void noteRecent(target)
     return target
   })
 
@@ -476,6 +486,7 @@ function registerExtraIpc(win: () => BrowserWindow | null): void {
     if (res.canceled || !path) return null
     const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown
     if (!isSketch(parsed)) throw new Error('Tệp không phải phác thảo Sdraw AI hợp lệ')
+    void noteRecent(path)
     return { doc: parsed, path }
   })
 
@@ -495,6 +506,7 @@ function registerExtraIpc(win: () => BrowserWindow | null): void {
       target = res.filePath
     }
     await writeFile(target, JSON.stringify({ format: 'sdraw3d', name, model }), 'utf8')
+    void noteRecent(target)
     return target
   })
 
@@ -507,15 +519,17 @@ function registerExtraIpc(win: () => BrowserWindow | null): void {
     if ((await stat(path)).size > 100 * 1024 * 1024) throw new Error('Tệp lớn hơn 100 MB')
     const parsed = JSON.parse(await readFile(path, 'utf8')) as { format?: string; name?: unknown; model?: unknown }
     if (parsed?.format !== 'sdraw3d' || !isModel3(parsed.model)) throw new Error('Tệp không phải mô hình S Draw hợp lệ')
+    void noteRecent(path)
     return { model: parsed.model, name: typeof parsed.name === 'string' ? parsed.name : basename(path, '.sdraw3d'), path }
   })
 
   ipcMain.handle('model3d:export', async (_e, kind: string, data: string | Uint8Array, name: string) => {
     const w = win()
-    if (!w || !['obj', 'stl', 'glb', 'dxf', 'svg', 'pdf'].includes(kind)) return null
+    if (!w || !['obj', 'stl', 'glb', 'sdrawpack', 'png', 'dxf', 'svg', 'pdf', 'csv'].includes(kind)) return null
+    if (kind === 'png' && !(data instanceof Uint8Array && data[0] === 0x89 && data[1] === 0x50)) return null
     if (typeof data !== 'string' && !(data instanceof Uint8Array)) return null
     if (kind === 'pdf' && (typeof data !== 'string' || !data.startsWith('<svg'))) return null
-    const label = kind === 'glb' ? 'glTF nhị phân' : kind === 'pdf' ? 'Bản vẽ PDF' : kind.toUpperCase()
+    const label = kind === 'glb' ? 'glTF nhị phân (SDraw Asset)' : kind === 'sdrawpack' ? 'Gói SDraw Asset' : kind === 'png' ? 'Ảnh PNG' : kind === 'pdf' ? 'Bản vẽ PDF' : kind === 'csv' ? 'Bảng tính CSV (Excel)' : kind.toUpperCase()
     const res = await dialog.showSaveDialog(w, {
       title: `Xuất ${label}`,
       defaultPath: `${String(name || 'mo-hinh').slice(0, 80)}.${kind}`,
@@ -529,11 +543,11 @@ function registerExtraIpc(win: () => BrowserWindow | null): void {
   ipcMain.handle('model3d:import', async () => {
     const w = win()
     if (!w) return null
-    const res = await dialog.showOpenDialog(w, { title: 'Nhập mô hình 3D', filters: [{ name: 'Mô hình 3D', extensions: ['obj', 'stl', 'glb'] }], properties: ['openFile'] })
+    const res = await dialog.showOpenDialog(w, { title: 'Nhập mô hình 3D', filters: [{ name: 'Mô hình 3D', extensions: ['obj', 'stl', 'glb', 'sdrawpack'] }], properties: ['openFile'] })
     const path = res.filePaths[0]
     if (res.canceled || !path) return null
     const ext = extensionOf(path)
-    if (ext !== 'obj' && ext !== 'stl' && ext !== 'glb') throw new Error('Chỉ hỗ trợ .obj, .stl và .glb')
+    if (ext !== 'obj' && ext !== 'stl' && ext !== 'glb' && ext !== 'sdrawpack') throw new Error('Chỉ hỗ trợ .obj, .stl, .glb và .sdrawpack')
     if ((await stat(path)).size > 50 * 1024 * 1024) throw new Error('Tệp lớn hơn 50 MB')
     return { name: basename(path).replace(/\.[^.]+$/, ''), kind: ext, data: new Uint8Array(await readFile(path)) }
   })
@@ -867,8 +881,15 @@ function createWindow(): void {
 app.whenReady().then(() => {
   registerIpc(() => mainWindow)
   registerExtraIpc(() => mainWindow)
-  void registerAiGateway(() => mainWindow, svgToPdf)
   const stopGen3d = registerGen3d(() => mainWindow)
+  registerBlocks()
+  registerSwatches()
+  registerMaterialLib()
+  registerBlenderRender(() => mainWindow)
+  registerHelperTools()
+  registerAssistant(() => mainWindow)
+  registerLocalLlm(() => mainWindow)
+  void registerAiGateway(() => mainWindow, svgToPdf)
   app.on('will-quit', stopGen3d)
   createWindow()
   void syncWatchers(() => mainWindow)
@@ -884,12 +905,19 @@ app.on('window-all-closed', () => {
 })
 
 /** In một bản vẽ SVG (khổ A3 ngang) ra PDF bằng cửa sổ ẩn, không chạy script. */
+/** In một hoặc nhiều tờ SVG (nối nhau) ra PDF; khổ giấy lấy theo width/height (mm) của tờ đầu. */
 async function svgToPdf(svg: string): Promise<Buffer> {
+  const wm = /width="([\d.]+)mm"/.exec(svg), hm = /height="([\d.]+)mm"/.exec(svg)
+  const W = wm ? Number(wm[1]) : 420, H = hm ? Number(hm[1]) : 297
+  const names: Record<string, string> = { '297x210': 'A4', '420x297': 'A3', '594x420': 'A2', '841x594': 'A1' }
+  const pageSize = (names[`${Math.round(W)}x${Math.round(H)}`] ?? 'A3') as 'A3'
+  const pages = svg.split(/(?=<svg[\s>])/).filter((p) => p.trim().startsWith('<svg'))
   const pdfWin = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } })
   try {
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:A3 landscape;margin:0}html,body{margin:0;padding:0}svg{display:block;width:420mm;height:297mm}</style></head><body>${svg}</body></html>`
+    const body = pages.map((p) => `<div class="pg">${p}</div>`).join('')
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:${W}mm ${H}mm;margin:0}html,body{margin:0;padding:0}.pg{width:${W}mm;height:${H}mm;overflow:hidden;page-break-after:always}.pg:last-child{page-break-after:auto}svg{display:block;width:${W}mm;height:${H}mm}</style></head><body>${body}</body></html>`
     await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
-    return await pdfWin.webContents.printToPDF({ pageSize: 'A3', landscape: true, printBackground: true, margins: { marginType: 'none' } })
+    return await pdfWin.webContents.printToPDF({ pageSize, landscape: true, printBackground: true, margins: { marginType: 'none' } })
   } finally {
     pdfWin.destroy()
   }

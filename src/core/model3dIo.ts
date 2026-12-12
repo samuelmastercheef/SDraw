@@ -5,10 +5,12 @@
 import { parseGlb, parseObj, type Mesh } from './mesh'
 import {
   addBox, emptyModel, WELD_MM, faceList, facePoints, faceTriangles, polygonArea, polygonNormal,
-  type Model3, type Vec3
+  type Material3, type Model3, type Vec3
 } from './model3d'
-import { faceTrianglesUV } from './materials'
+import { faceTrianglesUV, pbrSafeColor } from './materials'
 import type { Scene3d } from './scene3d'
+import type { Sample } from './types'
+import { buildPlaced } from './products'
 
 export const DEFAULT_FACE_COLOR = '#d9dee4'
 
@@ -69,31 +71,70 @@ function hexToLinear(hex: string): [number, number, number] {
 }
 
 /** Ảnh vân để nhúng vào GLB, theo id vật liệu (giao diện vẽ sẵn ra PNG). */
-export type GlbImages = Record<string, { mime: 'image/png' | 'image/jpeg'; data: Uint8Array }>
+export interface GlbImage { mime: 'image/png' | 'image/jpeg'; data: Uint8Array }
+/** Ảnh vân (và bản đồ pháp tuyến nếu có) theo id vật liệu. */
+export type GlbImages = Record<string, GlbImage & { normal?: GlbImage; rough?: GlbImage }>
+
+/** Thông số PBR của vật liệu theo glTF 2.0 và các phần mở rộng KHR (đọc được trong Blender, three.js, Twinmotion). */
+export function gltfMaterial(mat: Material3, base: Record<string, unknown>): { json: Record<string, unknown>; used: string[] } {
+  const ext: Record<string, unknown> = {}
+  if (mat.transmission) ext['KHR_materials_transmission'] = { transmissionFactor: mat.transmission }
+  if (mat.ior !== undefined && mat.ior !== 1.5) ext['KHR_materials_ior'] = { ior: mat.ior }
+  if (mat.clearcoat) ext['KHR_materials_clearcoat'] = { clearcoatFactor: mat.clearcoat, clearcoatRoughnessFactor: mat.clearcoatRoughness ?? 0.1 }
+  if (mat.sheen) {
+    const c = hexToLinear(pbrSafeColor(mat.color))
+    ext['KHR_materials_sheen'] = { sheenColorFactor: c.map((v) => Math.min(1, v * mat.sheen! * 1.5)), sheenRoughnessFactor: 0.6 }
+  }
+  const json: Record<string, unknown> = {
+    name: mat.name,
+    pbrMetallicRoughness: { ...base, metallicFactor: mat.metalness ?? 0, roughnessFactor: mat.roughness ?? 0.8 },
+    doubleSided: true,
+    ...(Object.keys(ext).length ? { extensions: ext } : {}),
+    ...(mat.code ? { extras: { code: mat.code } } : {})
+  }
+  return { json, used: Object.keys(ext) }
+}
+
+export interface GlbOptions {
+  /** Mỗi nhóm (thành phần) thành một nút và lưới riêng, tên nút là tên nhóm, extras.sdraw giữ id và vai trò */
+  byGroup?: boolean
+  /** Phần mở rộng gắn vào gốc tệp (vd SDRAW_asset), tự thêm vào extensionsUsed */
+  extensions?: Record<string, unknown>
+}
+
+/** Thứ tự nút khi xuất theo nhóm: các nhóm theo thứ tự trong mô hình, hình rời (không nhóm) đứng cuối. */
+export function glbNodeGroups(m: Model3): string[] {
+  const used = new Set(faceList(m).map((f) => f.group ?? ''))
+  const ids = Object.keys(m.groups).filter((g) => used.has(g))
+  return used.has('') || [...used].some((g) => g && !m.groups[g]) ? [...ids, ''] : ids
+}
 
 /**
  * glTF nhị phân: mét, trục Y lên (x, z, -y), mặt phẳng có pháp tuyến riêng.
  * Mặt không có ảnh vân dùng màu đỉnh; mặt có vật liệu kèm ảnh vân (truyền qua images)
  * được tách thành phần riêng có toạ độ vân và chất liệu PBR.
  */
-export function toGlb(m: Model3, images: GlbImages = {}): Uint8Array {
+export function toGlb(m: Model3, images: GlbImages = {}, opts: GlbOptions = {}): Uint8Array {
   const conv = (p: Vec3): [number, number, number] => [p[0] / 1000, p[2] / 1000, -p[1] / 1000]
-  // Gom tam giác: '' là phần màu đỉnh, còn lại theo id vật liệu có ảnh
-  const parts = new Map<string, { pos: number[]; nor: number[]; col: number[]; uv: number[] }>()
-  const part = (k: string) => { let p = parts.get(k); if (!p) { p = { pos: [], nor: [], col: [], uv: [] }; parts.set(k, p) }; return p }
+  // Gom tam giác theo nút (nhóm) rồi theo vật liệu: '' là phần màu đỉnh
+  const nodeKeys = opts.byGroup ? glbNodeGroups(m) : ['']
+  const parts = new Map<string, Map<string, { pos: number[]; nor: number[]; col: number[]; uv: number[] }>>(nodeKeys.map((k) => [k, new Map()]))
+  const part = (g: string, k: string) => { const node = parts.get(g)!; let p = node.get(k); if (!p) { p = { pos: [], nor: [], col: [], uv: [] }; node.set(k, p) }; return p }
   for (const f of faceList(m)) {
     const mat = f.material ? m.materials?.[f.material] : undefined
     const n = conv(polygonNormal(facePoints(m, f))).map((v) => v * 1000)
-    if (mat && images[mat.id]) {
-      const p = part(mat.id)
+    const g = opts.byGroup && f.group && m.groups[f.group] ? f.group : ''
+    if (mat) {
+      // Mỗi vật liệu một phần riêng để giữ độ nhám, kim loại, kính, phủ bóng...
+      const p = part(g, mat.id)
       for (const { tri, uv } of faceTrianglesUV(m, f, mat.size)) tri.forEach((q, i) => { p.pos.push(...conv(q)); p.nor.push(...n); p.uv.push(uv[i]![0], -uv[i]![1]) })
     } else {
-      const p = part('')
-      const c = hexToLinear(mat?.color ?? f.color ?? DEFAULT_FACE_COLOR)
+      const p = part(g, '')
+      const c = hexToLinear(pbrSafeColor(f.color ?? DEFAULT_FACE_COLOR))
       for (const tri of faceTriangles(m, f)) for (const q of tri) { p.pos.push(...conv(q)); p.nor.push(...n); p.col.push(...c) }
     }
   }
-  if (!parts.size) throw new Error('Mô hình chưa có mặt nào')
+  if (![...parts.values()].some((n) => n.size)) throw new Error('Mô hình chưa có mặt nào')
 
   // Bộ đệm nhị phân: mỗi khối căn 4 byte
   const chunks: Uint8Array[] = []
@@ -123,35 +164,63 @@ export function toGlb(m: Model3, images: GlbImages = {}): Uint8Array {
   const materials: Record<string, unknown>[] = []
   const textures: { source: number; sampler: number }[] = []
   const imagesJson: { bufferView: number; mimeType: string; name: string }[] = []
-  const primitives: Record<string, unknown>[] = []
-  for (const [key, p] of parts) {
-    const POSITION = accessor(p.pos, 'VEC3', true), NORMAL = accessor(p.nor, 'VEC3')
-    if (!key) {
-      const COLOR_0 = accessor(p.col, 'VEC3')
-      materials.push({ name: 'Màu', pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.9 }, doubleSided: true })
-      primitives.push({ attributes: { POSITION, NORMAL, COLOR_0 }, material: materials.length - 1, mode: 4 })
-    } else {
-      const mat = m.materials![key]!, img = images[key]!
-      const TEXCOORD_0 = accessor(p.uv, 'VEC2')
-      imagesJson.push({ bufferView: push(img.data), mimeType: img.mime, name: mat.name })
-      textures.push({ source: imagesJson.length - 1, sampler: 0 })
-      materials.push({
-        name: mat.name,
-        pbrMetallicRoughness: { baseColorTexture: { index: textures.length - 1 }, metallicFactor: mat.metalness ?? 0, roughnessFactor: mat.roughness ?? 0.8 },
-        doubleSided: true
-      })
-      primitives.push({ attributes: { POSITION, NORMAL, TEXCOORD_0 }, material: materials.length - 1, mode: 4 })
+  const extensionsUsed = new Set<string>(Object.keys(opts.extensions ?? {}))
+  // Vật liệu dùng chung giữa các nút: mỗi id vật liệu chỉ ghi một lần
+  const matIndex = new Map<string, number>()
+  const meshes: { name?: string; primitives: Record<string, unknown>[] }[] = []
+  const nodes: Record<string, unknown>[] = []
+  for (const [g, node] of parts) {
+    if (!node.size) continue
+    const primitives: Record<string, unknown>[] = []
+    for (const [key, p] of node) {
+      const POSITION = accessor(p.pos, 'VEC3', true), NORMAL = accessor(p.nor, 'VEC3')
+      if (!key) {
+        const COLOR_0 = accessor(p.col, 'VEC3')
+        if (!matIndex.has('')) { materials.push({ name: 'Màu', pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.9 }, doubleSided: true }); matIndex.set('', materials.length - 1) }
+        primitives.push({ attributes: { POSITION, NORMAL, COLOR_0 }, material: matIndex.get(''), mode: 4 })
+      } else {
+        const mat = m.materials![key]!, img = images[key]
+        const attributes: Record<string, number> = { POSITION, NORMAL }
+        if (img) attributes['TEXCOORD_0'] = accessor(p.uv, 'VEC2')
+        const known = matIndex.get(key)
+        if (known !== undefined) { primitives.push({ attributes, material: known, mode: 4 }); continue }
+        let base: Record<string, unknown> = { baseColorFactor: [...hexToLinear(pbrSafeColor(mat.color)), 1] }
+        const texture = (im: GlbImage, name: string) => {
+          imagesJson.push({ bufferView: push(im.data), mimeType: im.mime, name })
+          textures.push({ source: imagesJson.length - 1, sampler: 0 })
+          return textures.length - 1
+        }
+        let normalTexture: Record<string, unknown> | undefined
+        if (img) {
+          base = { baseColorTexture: { index: texture(img, mat.name) } }
+          if (img.normal) normalTexture = { index: texture(img.normal, `${mat.name} (pháp tuyến)`) }
+          // Ảnh độ nhám xám: kênh G là độ nhám (glTF), kênh B nhân với metallicFactor
+          if (img.rough) base['metallicRoughnessTexture'] = { index: texture(img.rough, `${mat.name} (độ nhám)`) }
+        }
+        const { json: mj, used } = gltfMaterial(mat, base)
+        if (normalTexture) mj['normalTexture'] = normalTexture
+        used.forEach((u) => extensionsUsed.add(u))
+        materials.push(mj)
+        matIndex.set(key, materials.length - 1)
+        primitives.push({ attributes, material: materials.length - 1, mode: 4 })
+      }
     }
+    const grp = g ? m.groups[g] : undefined
+    const name = opts.byGroup ? (grp?.name ?? 'Hình rời') : 'S Draw'
+    meshes.push({ ...(opts.byGroup ? { name } : {}), primitives })
+    nodes.push({ mesh: meshes.length - 1, name, ...(opts.byGroup ? { extras: { sdraw: { group: g || null, ...(grp?.role ? { role: grp.role } : {}) } } } : {}) })
   }
   const bin = new Uint8Array(offset)
   let o0 = 0
   for (const c of chunks) { bin.set(c, o0); o0 += c.length }
   const json = {
     asset: { version: '2.0', generator: 'S Draw' },
+    ...(extensionsUsed.size ? { extensionsUsed: [...extensionsUsed].sort() } : {}),
     scene: 0,
-    scenes: [{ nodes: [0] }],
-    nodes: [{ mesh: 0, name: 'S Draw' }],
-    meshes: [{ primitives }],
+    scenes: [{ nodes: nodes.map((_, i) => i) }],
+    nodes,
+    meshes,
+    ...(opts.extensions ? { extensions: opts.extensions } : {}),
     materials,
     ...(textures.length ? { textures, images: imagesJson, samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }] } : {}),
     buffers: [{ byteLength: bin.length }],
@@ -206,18 +275,30 @@ export const MAX_IMPORT_TRIANGLES = 50_000
  * Đưa lưới tam giác vào mô hình thành một nhóm. Đơn vị nguồn: OBJ và STL coi là mm, .glb là mét trục Y lên.
  * Các tam giác cùng mặt phẳng nằm cạnh nhau không được gộp (sẽ làm sau).
  */
-export function importMesh(m: Model3, kind: ImportKind, data: Uint8Array, name: string, unitMm?: number): { model: Model3; groupId: string; skipped: number } {
-  const mesh = kind === 'obj' ? parseObj(new TextDecoder().decode(data)) : kind === 'stl' ? parseStl(data) : parseGlb(data)
+export function importMesh(m: Model3, kind: ImportKind, data: Uint8Array | Mesh, name: string, unitMm?: number, opts: { byParts?: boolean } = {}): { model: Model3; groupId: string; groupIds: string[]; partGroups: (string | undefined)[]; skipped: number } {
+  const mesh = !(data instanceof Uint8Array) ? data : kind === 'obj' ? parseObj(new TextDecoder().decode(data)) : kind === 'stl' ? parseStl(data) : parseGlb(data)
   if (mesh.triangles.length / 3 > MAX_IMPORT_TRIANGLES) throw new Error(`Mô hình có hơn ${MAX_IMPORT_TRIANGLES.toLocaleString('vi-VN')} tam giác, quá nặng để dựng hình`)
   const k = unitMm ?? (kind === 'glb' ? 1000 : 1)
   const pt = (i: number): Vec3 => {
     const x = mesh.positions[i * 3]!, y = mesh.positions[i * 3 + 1]!, z = mesh.positions[i * 3 + 2]!
-    return kind === 'glb' ? [x * k, -z * k, y * k] : [x * k, y * k, z * k]
+    // parseGlb đã đổi trục glTF (Y lên) sang Z lên, nên ở đây chỉ đổi đơn vị
+    return [x * k, y * k, z * k]
   }
   const vertices = { ...m.vertices }
   const faces = { ...m.faces }
   let seq = m.seq
-  const groupId = `g${seq++}`
+  const groups = { ...m.groups }
+  // Mỗi lưới của .glb thành một nhóm riêng (giữ thành phần) khi byParts và tệp có nhiều lưới
+  const ranges = opts.byParts && (mesh.parts?.length ?? 0) > 1 ? mesh.parts! : [{ name, start: 0, count: mesh.triangles.length / 3 }]
+  const groupIds: string[] = []
+  const triGroup: string[] = []
+  for (const r of ranges) {
+    const id = `g${seq++}`
+    groups[id] = { id, name: (r.name ?? '').trim().slice(0, 80) || `${name} ${groupIds.length + 1}` }
+    groupIds.push(id)
+    for (let t = r.start; t < r.start + r.count; t++) triGroup[t] = id
+  }
+  const groupId = groupIds[0]!
   const weld = new Map<string, string>()
   const vid = (p: Vec3): string => {
     const key = p.map((c) => Math.round(c / WELD_MM)).join(',')
@@ -231,18 +312,28 @@ export function importMesh(m: Model3, kind: ImportKind, data: Uint8Array, name: 
     const loop = tri.map(vid)
     if (polygonArea(tri) < 1 || new Set(loop).size < 3) { skipped++; continue }
     const id = `f${seq++}`
-    faces[id] = { id, loop, group: groupId }
+    faces[id] = { id, loop, group: triGroup[t / 3] ?? groupId }
   }
   if (Object.keys(faces).length === Object.keys(m.faces).length) throw new Error('Mô hình không có mặt nào dùng được')
-  return { model: { ...m, version: 1, vertices, faces, groups: { ...m.groups, [groupId]: { id: groupId, name } }, seq }, groupId, skipped }
+  const usedGroups = new Set(Object.values(faces).map((f) => f.group))
+  const keep = groupIds.filter((g) => usedGroups.has(g))
+  for (const g of groupIds) if (!usedGroups.has(g)) delete groups[g]
+  return { model: { ...m, version: 1, vertices, faces, groups, seq }, groupId: keep[0] ?? groupId, groupIds: keep, partGroups: groupIds.map((g) => (usedGroups.has(g) ? g : undefined)), skipped }
 }
 
 const SCENE_COLORS: Partial<Record<string, string>> = { floor: '#c9b79c', wall: '#eef0f2', furniture: '#7fa7b5' }
 
 /** Dựng mô hình từ bố cục phòng (sàn, tường, đồ nội thất dạng khối hộp), mỗi khối là một nhóm. */
-export function modelFromScene(scene: Scene3d): Model3 {
+export function modelFromScene(scene: Scene3d, samples: Sample[] = []): Model3 {
   let m = emptyModel()
+  const byId = new Map(samples.map((s) => [s.id, s]))
   for (const b of scene.boxes) {
+    // Món có phác thảo theo thông số: dựng thành sản phẩm thật (đủ bộ phận, vai trò, vật liệu) thay cho khối hộp
+    const sk = b.kind === 'furniture' && b.sampleId ? byId.get(b.sampleId)?.sketch : undefined
+    if (sk) {
+      const r = buildPlaced(m, sk, [b.x * 1000, -b.z * 1000, (b.y - b.h / 2) * 1000], b.w * 1000, b.d * 1000, (b.rotY * 180) / Math.PI, b.label)
+      if (r) { m = r.model; continue }
+    }
     const color = SCENE_COLORS[b.kind]
     if (!color) continue
     // Cảnh dùng mét, Y lên, Z theo trục y của bản vẽ (hướng xuống); mô hình dùng mm, Z lên, Y = -z cảnh

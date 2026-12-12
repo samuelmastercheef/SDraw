@@ -1,7 +1,7 @@
 {
   "name": "sdrawai",
   "productName": "Sdraw AI",
-  "version": "3.13.0",
+  "version": "3.26.1",
   "description": "Sdraw AI: phần mềm thiết kế nội thất, gợi ý mẫu từ kho mẫu 3D trên máy, bố trí 2D, bảng kê và xuất bản vẽ",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -22,25 +22,27 @@
     "dist:win": "electron-vite build && electron-builder --win"
   },
   "dependencies": {
+    "exceljs": "^4.4.0"
+  },
+  "devDependencies": {
     "@fontsource/be-vietnam-pro": "^5.0.8",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
     "@types/three": "^0.187.0",
-    "exceljs": "^4.4.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "electron": "^31.7.0",
+    "electron-builder": "^24.13.3",
+    "electron-vite": "^2.3.0",
     "konva": "^9.3.14",
     "manifold-3d": "^3.5.4",
     "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-konva": "^18.2.10",
-    "three": "^0.187.0"
-  },
-  "devDependencies": {
-    "@types/node": "^20.14.0",
-    "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.1",
-    "electron": "^31.7.0",
-    "electron-builder": "^24.13.3",
-    "electron-vite": "^2.3.0",
+    "three": "^0.187.0",
+    "three-gpu-pathtracer": "^0.0.28",
+    "three-mesh-bvh": "^0.9.18",
     "typescript": "^5.5.4",
     "vite": "^5.4.0",
     "vitest": "^2.0.5"
@@ -50,6 +52,9 @@
     "productName": "Sdraw AI",
     "files": [
       "out/**"
+    ],
+    "asarUnpack": [
+      "out/main/mcpBridge.js"
     ],
     "win": {
       "target": "nsis",
@@ -71,6 +76,12 @@
       "entitlementsInherit": "build/entitlements.mac.plist",
       "icon": "build/icon.png"
     },
-    "afterPack": "scripts/mac-adhoc-sign.cjs"
+    "afterPack": "scripts/mac-adhoc-sign.cjs",
+    "electronLanguages": [
+      "vi",
+      "en",
+      "en-US"
+    ],
+    "compression": "maximum"
   }
 }

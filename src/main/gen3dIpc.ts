@@ -6,7 +6,7 @@ import { app, ipcMain, safeStorage, shell, type BrowserWindow } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GEN3D_PROVIDERS, providerById, validKey, type Gen3dProviderId } from '../core/gen3d'
-import { runGen3d, type Gen3dRequest } from './gen3dRun'
+import { runGen3d, type Gen3dRequest, type Gen3dResult } from './gen3dRun'
 import { createTools, toolDefs } from './tools'
 
 const keysFile = () => join(app.getPath('userData'), 'gen3d-keys.json')
@@ -21,9 +21,31 @@ async function getKey(id: Gen3dProviderId): Promise<string | null> {
   try { return safeStorage.decryptString(Buffer.from(enc, 'base64')) } catch { return null }
 }
 
+/** Phần cổng tạo hình và công cụ trên máy mà cổng MCP dùng chung (cùng khoá "đang chạy" với giao diện). */
+export interface Gen3dShared {
+  tools: ReturnType<typeof createTools>
+  hasKey(id: Gen3dProviderId): Promise<boolean>
+  run(req: Gen3dRequest, onProgress?: (p: { provider: string; progress: number; text: string }) => void): Promise<Gen3dResult>
+  busy(): boolean
+}
+let shared: Gen3dShared | null = null
+export const gen3dShared = (): Gen3dShared | null => shared
+
 export function registerGen3d(win: () => BrowserWindow | null): () => void {
   const tools = createTools({ root: join(app.getPath('userData'), 'tools') })
   let running: AbortController | null = null
+  shared = {
+    tools,
+    hasKey: async (id) => !!(await readKeys())[id],
+    busy: () => !!running,
+    run: async (req, onProgress) => {
+      if (running) throw new Error('Đang tạo một mô hình khác, chờ xong rồi thử lại')
+      running = new AbortController()
+      try {
+        return await runGen3d(req, { key: getKey, signal: running.signal, onProgress: (p) => { onProgress?.(p); win()?.webContents.send('gen3d:progress', p) } })
+      } finally { running = null }
+    }
+  }
 
   ipcMain.handle('gen3d:status', async () => {
     const keys = await readKeys()
@@ -65,5 +87,5 @@ export function registerGen3d(win: () => BrowserWindow | null): () => void {
   const allowed = new Set([...GEN3D_PROVIDERS.map((p) => p.keyUrl), ...toolDefs('', process.platform).map((t) => t.manual?.url)].filter((u): u is string => !!u))
   ipcMain.handle('tools:openUrl', async (_e, url: string) => { if (allowed.has(url)) await shell.openExternal(url) })
 
-  return () => tools.stopHunyuan()
+  return () => { tools.stopHunyuan(); tools.stopOllama() }
 }

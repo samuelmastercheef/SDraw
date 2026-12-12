@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://socin.org/schemas/sdraw-asset-v1.schema.json",
+  "title": "SDRAW_asset v1",
+  "description": "Khối phần mở rộng gốc SDRAW_asset trong tệp glTF 2.0 (.glb). Xem docs/sdraw-asset-v1.md.",
+  "type": "object",
+  "required": ["version", "id", "name", "units", "dimensions", "parts", "generator", "created"],
+  "properties": {
+    "version": { "type": "string", "pattern": "^1\\.\\d+$" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,80}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "category": { "$ref": "#/$defs/slug" },
+    "units": { "const": "mm" },
+    "dimensions": {
+      "type": "object",
+      "required": ["width", "depth", "height"],
+      "properties": {
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "depth": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["node", "id", "name"],
+        "properties": {
+          "node": { "type": "integer", "minimum": 0 },
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,80}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "role": { "$ref": "#/$defs/slug" },
+          "color": { "$ref": "#/$defs/hex" },
+          "material": { "$ref": "#/$defs/material" },
+          "bom": {
+            "type": "object",
+            "required": ["qty", "unit"],
+            "properties": { "qty": { "type": "number", "minimum": 0 }, "unit": { "enum": ["m²", "cái", "m"] } }
+          }
+        }
+      }
+    },
+    "variants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "paints"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "paints": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": { "color": { "$ref": "#/$defs/hex" }, "material": { "$ref": "#/$defs/material" } }
+            }
+          }
+        }
+      }
+    },
+    "tags": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 40 } },
+    "author": { "type": "string" },
+    "license": { "type": "string" },
+    "source": { "type": "string" },
+    "generator": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "created": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9-]{1,40}$" },
+    "hex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "unit": { "type": "number", "minimum": 0, "maximum": 1 },
+    "material": {
+      "type": "object",
+      "required": ["id", "name", "color", "size"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "color": { "$ref": "#/$defs/hex" },
+        "pattern": { "type": "string" },
+        "size": { "type": "number", "exclusiveMinimum": 0 },
+        "roughness": { "$ref": "#/$defs/unit" },
+        "metalness": { "$ref": "#/$defs/unit" },
+        "bump": { "$ref": "#/$defs/unit" },
+        "transmission": { "$ref": "#/$defs/unit" },
+        "ior": { "type": "number", "minimum": 1, "maximum": 2.5 },
+        "clearcoat": { "$ref": "#/$defs/unit" },
+        "clearcoatRoughness": { "$ref": "#/$defs/unit" },
+        "sheen": { "$ref": "#/$defs/unit" },
+        "code": { "type": "string", "maxLength": 60 },
+        "credit": { "type": "string", "maxLength": 120 }
+      }
+    }
+  }
+}

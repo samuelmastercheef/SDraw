@@ -160,7 +160,8 @@ describe('xuất file', () => {
     const d2 = { ...doc, items: [{ ...doc.items[0]!, sampleId: 'bed1', w: 1800, d: 2000 }] }
     const item = toSketchupPlan(d2, [bed]).items[0]!
     expect(item.parts?.length).toBeGreaterThan(3)
-    expect(item.parts?.find((p) => p.name === 'Khung giường')?.w).toBe(1800)
+    // Phác thảo giường ghi cỡ nệm 1600; khung ôm nệm rộng hơn 60 mm, co theo tỉ lệ 1800/1600
+    expect(item.parts?.find((p) => p.name === 'Khung')?.w).toBe(Math.round((1660 * 1800) / 1600))
   })
 
   it('mẫu có meshPath mang lưới đã co giãn; không đọc được thì mesh là null', () => {

@@ -61,6 +61,10 @@ export function toolDefs(home: string, platform: NodeJS.Platform): ToolDef[] {
     { id: 'comfyui', name: 'ComfyUI', only: 'win32', optional: true, service: 'http://127.0.0.1:8188', desc: 'Vẽ ảnh bằng AI trên Windows (thay cho Draw Things).',
       detect: { files: [join(process.env['LOCALAPPDATA'] || join(home, 'AppData', 'Local'), 'Programs', '@comfyorgcomfyui-electron', 'ComfyUI.exe')] },
       manual: { text: 'Tải ComfyUI Desktop cho Windows rồi cài như app thường.', url: 'https://www.comfy.org/download' } },
+    { id: 'ollama', name: 'Ollama (AI trò chuyện trên máy)', optional: true, service: 'http://127.0.0.1:11434', heavy: 'model tải thêm 3–7 GB',
+      desc: 'Chạy model ngôn ngữ nhỏ (Qwen3.5, Gemma 4) ngay trên máy để Chat thiết kế làm việc khi không có mạng. Dữ liệu không ra khỏi máy.',
+      detect: { bins: ['ollama'], apps: ['Ollama.app'], files: win ? [join(process.env['LOCALAPPDATA'] || join(home, 'AppData', 'Local'), 'Programs', 'Ollama', 'ollama.exe')] : [] },
+      install: { brew: { formula: 'ollama' }, winget: 'Ollama.Ollama' } },
     { id: 'blender', name: 'Blender', optional: true, desc: 'Sửa lưới, giảm mặt, gắn xương cho mô hình AI tạo ra trước khi đưa vào S Draw.',
       detect: { bins: ['blender'], apps: ['Blender.app'], files: win ? [join(PF, 'Blender Foundation', 'Blender*', 'blender.exe')] : [] }, install: { brew: { cask: 'blender' }, winget: 'BlenderFoundation.Blender' } }
   ]
@@ -125,10 +129,12 @@ export function createTools(opts: ToolsOptions) {
   const log = (s: unknown) => { for (const l of String(s).split(/\r?\n/).filter((x) => x.trim())) { LOG.push({ t: Date.now(), s: l.slice(0, 1000) }); if (LOG.length > 500) LOG.shift() } }
   let job: { running: boolean; order: string[]; done: string[]; failed: { id: string; error: string }[]; current: string | null } | null = null
 
-  const exec = opts.execImpl ?? ((bin: string, args: string[], env: Record<string, string> = {}) => new Promise<number>((resolve) => {
+  // Gọi thẳng chương trình với mảng tham số (không qua shell): tên gói và đường dẫn đều lấy từ danh sách cố định LIST,
+  // không ghép chuỗi lệnh, nên không có chỗ chèn lệnh.
+  const runBin = opts.execImpl ?? ((bin: string, args: string[], env: Record<string, string> = {}) => new Promise<number>((resolve) => {
     log(`$ ${[basename(bin), ...args].join(' ')}`)
     let p: ChildProcess
-    try { p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env }, windowsHide: true }) } catch (e) { log((e as Error).message); resolve(1); return }
+    try { p = spawn(bin, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env }, windowsHide: true }) } catch (e) { log((e as Error).message); resolve(1); return }
     p.stdout?.on('data', log); p.stderr?.on('data', log)
     p.on('error', (e) => { log(e.message); resolve(1) }); p.on('close', (c) => resolve(c ?? 1))
   }))
@@ -141,17 +147,17 @@ export function createTools(opts: ToolsOptions) {
       if (!uv) fail('Cần uv trước.')
       const dir = join(opts.root, 'hunyuan'); mkdirSync(dir, { recursive: true })
       const repo = join(dir, 'Hunyuan3D-2')
-      if (!isDir(repo) && await exec(which('git') || 'git', ['clone', '--depth', '1', HUNYUAN_REPO, repo])) fail('Tải mã nguồn Hunyuan3D-2 lỗi.')
-      if (!isFile(venvPy(dir)) && await exec(uv, ['venv', '--python', '3.11', join(dir, '.venv')])) fail('Tạo môi trường Python lỗi.')
-      if (await exec(uv, ['pip', 'install', '--python', venvPy(dir), ...HUNYUAN_PKGS])) fail('Cài thư viện Python lỗi, xem nhật ký.')
-      if (await exec(uv, ['pip', 'install', '--python', venvPy(dir), '-e', repo])) fail('Cài Hunyuan3D-2 lỗi, xem nhật ký.')
+      if (!isDir(repo) && await runBin(which('git') || 'git', ['clone', '--depth', '1', HUNYUAN_REPO, repo])) fail('Tải mã nguồn Hunyuan3D-2 lỗi.')
+      if (!isFile(venvPy(dir)) && await runBin(uv, ['venv', '--python', '3.11', join(dir, '.venv')])) fail('Tạo môi trường Python lỗi.')
+      if (await runBin(uv, ['pip', 'install', '--python', venvPy(dir), ...HUNYUAN_PKGS])) fail('Cài thư viện Python lỗi, xem nhật ký.')
+      if (await runBin(uv, ['pip', 'install', '--python', venvPy(dir), '-e', repo])) fail('Cài Hunyuan3D-2 lỗi, xem nhật ký.')
       return
     }
     if (win) {
       const wg = which('winget')
       if (!wg) fail('Chưa có winget: cài "App Installer" từ Microsoft Store.')
       if (!i.winget) fail(`${t.name} chưa có gói winget, cài theo hướng dẫn.`)
-      const c = await exec(wg, ['install', '--id', i.winget!, '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'])
+      const c = await runBin(wg, ['install', '--id', i.winget!, '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'])
       // -1978335189: đã cài, không có bản mới
       if (c && c !== -1978335189 && c !== 2316632107) fail(`Cài ${t.name} lỗi (mã ${c}), xem nhật ký.`)
       return
@@ -160,7 +166,7 @@ export function createTools(opts: ToolsOptions) {
     if (!br) fail('Chưa có Homebrew: cài Homebrew trước (xem hướng dẫn).')
     if (!i.brew) fail(`${t.name} chưa có gói Homebrew, cài theo hướng dẫn.`)
     const args = i.brew!.cask ? ['install', '--cask', i.brew!.cask] : ['install', i.brew!.formula!]
-    if (await exec(br, args)) fail(`Cài ${t.name} lỗi, xem nhật ký.`)
+    if (await runBin(br, args)) fail(`Cài ${t.name} lỗi, xem nhật ký.`)
   }
 
   async function install(ids: string[]): Promise<void> {
@@ -204,8 +210,52 @@ export function createTools(opts: ToolsOptions) {
   }
   function stopHunyuan(): void { if (server) { server.kill(); server = null } }
 
+  /** Đường dẫn chương trình chạy được của một công cụ (vd blender), '' nếu chưa cài. Ứng dụng Mac trả về tệp trong Contents/MacOS. */
+  function locate(id: string): string {
+    const t = byId(id)
+    if (!t) return ''
+    const d = t.detect
+    for (const b of d.bins ?? []) { const w = which(b); if (w) return w }
+    if (!win) for (const a of d.apps ?? []) {
+      const hit = appsDirs.map((x) => join(x, a)).find(isDir)
+      if (hit) { const bin = join(hit, 'Contents', 'MacOS', a.replace(/\.app$/, '')); if (isFile(bin)) return bin }
+    }
+    for (const f of d.files ?? []) { const hit = glob(f)[0]; if (hit && isFile(hit)) return hit }
+    return ''
+  }
+
+  // ---- Máy chủ Ollama (model trò chuyện trên máy) ----
+  let ollama: ChildProcess | null = null
+  async function startOllama(): Promise<void> {
+    if (await alive('http://127.0.0.1:11434')) return
+    if (ollama && ollama.exitCode === null) return
+    let bin = await binPath('ollama')
+    // App Mac: file chạy dòng lệnh nằm trong Resources
+    if (!bin && !win) { const app = appsDirs.map((x) => join(x, 'Ollama.app', 'Contents', 'Resources', 'ollama')).find(isFile); if (app) bin = app }
+    if (!bin) throw new Error('Chưa cài Ollama. Cài trong mục công cụ trên máy trước.')
+    log('$ ollama serve')
+    ollama = spawn(bin, ['serve'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, OLLAMA_HOST: '127.0.0.1:11434' } })
+    ollama.stdout?.on('data', log); ollama.stderr?.on('data', log)
+    ollama.on('close', (c) => { log(`Ollama dừng (mã ${c ?? '?'})`); ollama = null })
+    for (let i = 0; i < 20 && !(await alive('http://127.0.0.1:11434')); i++) await new Promise((r) => setTimeout(r, 500))
+  }
+  function stopOllama(): void { if (ollama) { ollama.kill(); ollama = null } }
+
+  /** Đường dẫn chạy được của một công cụ (vd Blender), rỗng nếu chưa cài. App Mac thì trỏ vào file chạy bên trong. */
+  async function binPath(id: string): Promise<string> {
+    const t = byId(id)
+    if (!t) return ''
+    for (const b of t.detect.bins ?? []) { const w = which(b); if (w) return w }
+    if (!win) for (const a of t.detect.apps ?? []) {
+      const hit = appsDirs.map((x) => join(x, a)).find(isDir)
+      if (hit) { const exe = join(hit, 'Contents', 'MacOS', a.replace(/\.app$/, '')); return isFile(exe) ? exe : '' }
+    }
+    for (const f of t.detect.files ?? []) { const hit = glob(f)[0]; if (hit && isFile(hit)) return hit }
+    return ''
+  }
+
   return {
-    status, install, startHunyuan, stopHunyuan,
+    status, install, startHunyuan, stopHunyuan, startOllama, stopOllama, locate, binPath,
     logs: () => [...LOG],
     job: () => (job ? { ...job } : null),
     hunyuanRunning: () => !!server && server.exitCode === null

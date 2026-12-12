@@ -4,6 +4,8 @@ export interface Mesh {
   positions: number[]
   /** ba chỉ số đỉnh mỗi tam giác. */
   triangles: number[]
+  /** .glb: tam giác theo từng lưới (start, count tính bằng số tam giác), kèm tên và extras của nút dùng lưới đó */
+  parts?: { name?: string; extras?: unknown; start: number; count: number }[]
 }
 
 export const MAX_TRIANGLES = 200_000
@@ -35,6 +37,7 @@ export function parseObj(text: string): Mesh {
 }
 
 interface Gltf {
+  nodes?: { mesh?: number; name?: string; extras?: unknown }[]
   meshes?: { primitives: { attributes: { POSITION?: number }; indices?: number; mode?: number }[] }[]
   accessors?: { bufferView?: number; byteOffset?: number; componentType: number; count: number; type: string }[]
   bufferViews?: { byteOffset?: number; byteLength: number; byteStride?: number }[]
@@ -47,8 +50,12 @@ const COMP: Record<number, { size: number; read: (dv: DataView, o: number) => nu
   5126: { size: 4, read: (dv, o) => dv.getFloat32(o, true) }
 }
 
-/** Chỉ đọc lưới gốc, bỏ qua phép biến đổi nút; glTF dùng y hướng lên nên đổi sang z hướng lên cho khớp SketchUp. */
-export function parseGlb(bytes: Uint8Array): Mesh {
+/** Đọc phần JSON của tệp .glb (để lấy phần mở rộng như SDRAW_asset). */
+export function glbJson(bytes: Uint8Array): Record<string, unknown> {
+  return glbChunks(bytes).json as unknown as Record<string, unknown>
+}
+
+function glbChunks(bytes: Uint8Array): { json: Gltf; bin: { start: number; end: number } } {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (bytes.length < 20 || dv.getUint32(0, true) !== 0x46546c67) throw new Error('Không phải file .glb')
   let json: Gltf | null = null
@@ -62,6 +69,13 @@ export function parseGlb(bytes: Uint8Array): Mesh {
     o = end + ((4 - (len % 4)) % 4)
   }
   if (!json || !bin) throw new Error('File .glb thiếu dữ liệu')
+  return { json, bin }
+}
+
+/** Chỉ đọc lưới gốc, bỏ qua phép biến đổi nút; glTF dùng y hướng lên nên đổi sang z hướng lên cho khớp SketchUp. */
+export function parseGlb(bytes: Uint8Array): Mesh {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const { json, bin } = glbChunks(bytes)
   const binStart = bin.start, binEnd = bin.end
   const read = (acc: number, comps: number): number[] => {
     const a = json.accessors?.[acc]
@@ -77,18 +91,24 @@ export function parseGlb(bytes: Uint8Array): Mesh {
   }
   const positions: number[] = []
   const triangles: number[] = []
-  for (const m of json.meshes ?? []) for (const p of m.primitives) {
-    if ((p.mode ?? 4) !== 4 || p.attributes.POSITION === undefined) continue
-    const offset = positions.length / 3
-    const pos = read(p.attributes.POSITION, 3)
-    for (let i = 0; i < pos.length; i += 3) positions.push(pos[i]!, -pos[i + 2]!, pos[i + 1]!)
-    const idx = p.indices !== undefined ? read(p.indices, 1) : Array.from({ length: pos.length / 3 }, (_, i) => i)
-    if (idx.some((i) => i < 0 || i >= pos.length / 3)) throw new Error('Chỉ số đỉnh vượt phạm vi')
-    for (let i = 0; i + 2 < idx.length; i += 3) triangles.push(offset + idx[i]!, offset + idx[i + 1]!, offset + idx[i + 2]!)
-    if (triangles.length / 3 > MAX_TRIANGLES) throw new Error('Mô hình quá nặng để xem trước')
+  const parts: NonNullable<Mesh['parts']> = []
+  for (const [mi, m] of (json.meshes ?? []).entries()) {
+    const node = json.nodes?.find((n) => n.mesh === mi)
+    const start = triangles.length / 3
+    for (const p of m.primitives) {
+      if ((p.mode ?? 4) !== 4 || p.attributes.POSITION === undefined) continue
+      const offset = positions.length / 3
+      const pos = read(p.attributes.POSITION, 3)
+      for (let i = 0; i < pos.length; i += 3) positions.push(pos[i]!, -pos[i + 2]!, pos[i + 1]!)
+      const idx = p.indices !== undefined ? read(p.indices, 1) : Array.from({ length: pos.length / 3 }, (_, i) => i)
+      if (idx.some((i) => i < 0 || i >= pos.length / 3)) throw new Error('Chỉ số đỉnh vượt phạm vi')
+      for (let i = 0; i + 2 < idx.length; i += 3) triangles.push(offset + idx[i]!, offset + idx[i + 1]!, offset + idx[i + 2]!)
+      if (triangles.length / 3 > MAX_TRIANGLES) throw new Error('Mô hình quá nặng để xem trước')
+    }
+    parts.push({ ...(node?.name !== undefined ? { name: node.name } : {}), ...(node?.extras !== undefined ? { extras: node.extras } : {}), start, count: triangles.length / 3 - start })
   }
   if (triangles.length === 0) throw new Error('File .glb không có tam giác nào')
-  return { positions, triangles }
+  return { positions, triangles, parts }
 }
 
 export function meshBounds(m: Mesh): { size: [number, number, number] } {

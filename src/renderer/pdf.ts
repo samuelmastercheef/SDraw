@@ -1,7 +1,11 @@
-import * as pdfjs from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+/** pdf.js chỉ nạp khi lần đầu mở PDF, không làm chậm lúc khởi động app. */
+let pdfjsP: Promise<typeof import('pdfjs-dist')> | null = null
+const loadPdfjs = () => (pdfjsP ??= import('pdfjs-dist').then((m) => {
+  m.GlobalWorkerOptions.workerSrc = workerUrl
+  return m
+}))
 
 export const isPdfDataUrl = (src: string): boolean => src.startsWith('data:application/pdf;base64,')
 
@@ -10,6 +14,7 @@ export async function pdfFirstPageToPng(dataUrl: string): Promise<{ src: string;
   const bin = atob(dataUrl.slice(dataUrl.indexOf(',') + 1))
   const bytes = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  const pdfjs = await loadPdfjs()
   const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise
   try {
     const page = await doc.getPage(1)

@@ -243,7 +243,7 @@ export function layoutSheet(drawings: Drawing2D[], title: string): Sheet {
 
 const fmtMm = (v: number) => String(Math.round(v))
 
-function dimGeometry(k: Dim2, ext: number) {
+export function dimGeometry(k: Dim2, ext: number) {
   const ol = Math.hypot(k.off[0], k.off[1])
   const on: P2 = ol > 1e-9 ? [k.off[0] / ol, k.off[1] / ol] : [0, 0]
   const pa: P2 = [k.a[0] + k.off[0], k.a[1] + k.off[1]], pb: P2 = [k.b[0] + k.off[0], k.b[1] + k.off[1]]

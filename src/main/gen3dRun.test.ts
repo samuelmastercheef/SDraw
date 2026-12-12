@@ -74,4 +74,22 @@ describe('cổng tạo hình 3D: chạy', () => {
     const evil = (async (url: string) => url.endsWith('/text-to-3d') ? json({ result: 'm-2' }) : json({ status: 'SUCCEEDED', model_urls: { glb: 'http://10.0.0.1/x.glb' } })) as typeof fetch
     await expect(runGen3d({ provider: 'meshy', prompt: 'x' }, { key: async () => 'msy_k', fetchImpl: evil, sleep: nosleep })).rejects.toThrow('không an toàn')
   })
+  it('chế độ chỉ dựng hình: tắt vân ở Tripo, Meshy, Hunyuan', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const f = (async (url: string, init?: RequestInit) => {
+      if (init?.body && typeof init.body === 'string') bodies.push(JSON.parse(init.body))
+      if (url === `${TRIPO_BASE}/files`) return json({ data: { file_token: 'f' } })
+      if (url.endsWith('/generation/image-to-model')) return json({ data: { task_id: 't' } })
+      if (url.endsWith('/tasks/t')) return json({ data: { status: 'success', output: { model_url: 'https://cdn.tripo3d.ai/o.glb' } } })
+      if (url.endsWith('/image-to-3d')) return json({ result: 'm' })
+      if (url.endsWith('/image-to-3d/m')) return json({ status: 'SUCCEEDED', model_urls: { glb: 'https://assets.meshy.ai/x.glb' } })
+      return new Response(glb())
+    }) as typeof fetch
+    await runGen3d({ provider: 'tripo', image: png, shapeOnly: true }, { key: async () => 'tsk_k', fetchImpl: f, sleep: nosleep })
+    await runGen3d({ provider: 'meshy', image: png, shapeOnly: true }, { key: async () => 'msy_k', fetchImpl: f, sleep: nosleep })
+    await runGen3d({ provider: 'hunyuan-local', image: png, shapeOnly: true }, { key: async () => null, fetchImpl: f, sleep: nosleep })
+    expect(bodies[0]).toMatchObject({ texture: false, pbr: false })
+    expect(bodies[1]).toMatchObject({ should_texture: false })
+    expect(bodies[2]).toMatchObject({ texture: false, type: 'glb' })
+  })
 })
