@@ -2,6 +2,8 @@
 
 # S Draw
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/samuelmastercheef/sdraw)](https://m8ven.ai/mcp/samuelmastercheef/sdraw?s=readme)
+
 Phần mềm thiết kế nội thất mã nguồn mở cho Windows và macOS: bố trí phòng 2D, phác thảo vector, mẫu nội thất theo thông số (sofa, bàn, ghế, giường, kệ, tủ), xem 3D, bảng kê và xuất bản vẽ.
 
 > Trạng thái: alpha. Lõi dựng hình 3D đã có vẽ mặt, đẩy kéo, nhóm, phép khối, vật liệu, bản vẽ, cấu kiện dùng lại và cổng AI.
