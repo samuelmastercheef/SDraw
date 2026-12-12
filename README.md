@@ -8,6 +8,7 @@
   <a href="LICENSE"><img alt="Giấy phép AGPL-3.0" src="https://img.shields.io/badge/gi%E1%BA%A5y%20ph%C3%A9p-AGPL--3.0-0e7490"></a>
   <img alt="macOS và Windows" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows-555">
   <img alt="Trạng thái alpha" src="https://img.shields.io/badge/tr%E1%BA%A1ng%20th%C3%A1i-alpha-f59e0b">
+  <a href="https://m8ven.ai/mcp/samuelmastercheef/sdraw?s=readme"><img alt="M8ven Score" src="https://m8ven.ai/badge/mcp/samuelmastercheef/sdraw"></a>
   <img alt="Electron và React" src="https://img.shields.io/badge/Electron%20%C2%B7%20React-47848F?logo=electron&logoColor=white">
 </p>
 
