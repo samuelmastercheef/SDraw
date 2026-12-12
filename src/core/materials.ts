@@ -6,20 +6,98 @@ import { dot, faceNormal, faceTriangles, planeAxes, type Face3, type Material3, 
 
 /** Thư viện vật liệu nội thất có sẵn. id cố định để tệp cũ vẫn khớp. */
 export const MATERIAL_LIBRARY: Material3[] = [
-  { id: 'm-go-soi', name: 'Gỗ sồi', color: '#c8a273', pattern: 'wood', size: 600 },
-  { id: 'm-go-oc-cho', name: 'Gỗ óc chó', color: '#6b4a33', pattern: 'wood', size: 600 },
+  { id: 'm-go-soi', name: 'Gỗ sồi', color: '#c8a273', pattern: 'wood', size: 600, roughness: 0.6, clearcoat: 0.2, clearcoatRoughness: 0.4 },
+  { id: 'm-go-oc-cho', name: 'Gỗ óc chó', color: '#6b4a33', pattern: 'wood', size: 600, roughness: 0.55, clearcoat: 0.25, clearcoatRoughness: 0.35 },
   { id: 'm-go-trang', name: 'Gỗ sơn trắng', color: '#eeeae2', pattern: 'plain', size: 1000, roughness: 0.5 },
   { id: 'm-mdf-xam', name: 'MDF phủ xám', color: '#8f949a', pattern: 'plain', size: 1000, roughness: 0.6 },
-  { id: 'm-da-marble', name: 'Đá marble trắng', color: '#ecebe8', pattern: 'marble', size: 1200, roughness: 0.25 },
-  { id: 'm-da-den', name: 'Đá granite đen', color: '#2f3134', pattern: 'marble', size: 1200, roughness: 0.3 },
-  { id: 'm-gach-60', name: 'Gạch lát 60×60', color: '#d8d3ca', pattern: 'tile', size: 600, roughness: 0.4 },
-  { id: 'm-gach-the', name: 'Gạch thẻ', color: '#a4573d', pattern: 'brick', size: 260 },
-  { id: 'm-be-tong', name: 'Bê tông mài', color: '#a9a8a4', pattern: 'concrete', size: 1500 },
-  { id: 'm-vai-ni', name: 'Vải nỉ', color: '#7c8a9a', pattern: 'fabric', size: 200, roughness: 1 },
-  { id: 'm-vai-be', name: 'Vải bố be', color: '#d6c7ab', pattern: 'fabric', size: 200, roughness: 1 },
+  { id: 'm-da-marble', name: 'Đá marble trắng', color: '#ecebe8', pattern: 'marble', size: 1200, roughness: 0.25, clearcoat: 0.6, clearcoatRoughness: 0.08 },
+  { id: 'm-da-den', name: 'Đá granite đen', color: '#2f3134', pattern: 'marble', size: 1200, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.08 },
+  { id: 'm-gach-60', name: 'Gạch lát 60×60', color: '#d8d3ca', pattern: 'tile', size: 600, roughness: 0.4, clearcoat: 0.3, clearcoatRoughness: 0.15 },
+  { id: 'm-gach-the', name: 'Gạch thẻ', color: '#a4573d', pattern: 'brick', size: 260, roughness: 0.9 },
+  { id: 'm-be-tong', name: 'Bê tông mài', color: '#a9a8a4', pattern: 'concrete', size: 1500, roughness: 0.75 },
+  { id: 'm-vai-ni', name: 'Vải nỉ', color: '#7c8a9a', pattern: 'fabric', size: 200, roughness: 1, sheen: 0.6 },
+  { id: 'm-vai-be', name: 'Vải bố be', color: '#d6c7ab', pattern: 'fabric', size: 200, roughness: 1, sheen: 0.4 },
   { id: 'm-inox', name: 'Inox xước', color: '#c3c7cc', pattern: 'metal', size: 400, roughness: 0.35, metalness: 0.9 },
-  { id: 'm-kinh', name: 'Kính mờ', color: '#cfe3e8', pattern: 'plain', size: 1000, roughness: 0.1 }
+  { id: 'm-kinh', name: 'Kính mờ', color: '#cfe3e8', pattern: 'plain', size: 1000, roughness: 0.35, transmission: 0.9, ior: 1.5 },
+  { id: 'm-kinh-trong', name: 'Kính trong', color: '#eef6f7', pattern: 'plain', size: 1000, roughness: 0.03, transmission: 1, ior: 1.5 },
+  { id: 'm-son-bong', name: 'Sơn PU bóng trắng', color: '#f2f0ea', pattern: 'plain', size: 1000, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.05 },
+  { id: 'm-da-bo', name: 'Da bò nâu', color: '#7a4b2e', pattern: 'concrete', size: 300, roughness: 0.55, sheen: 0.2, bump: 0.25 },
+  { id: 'm-dong', name: 'Đồng thau', color: '#c9a45c', pattern: 'metal', size: 400, roughness: 0.25, metalness: 1 },
+  { id: 'm-son-den', name: 'Sắt sơn tĩnh điện đen', color: '#26282b', pattern: 'plain', size: 1000, roughness: 0.45, metalness: 0.2 },
+  // Vật liệu hay dùng ở nhà Việt (danh mục mẫu 3.18)
+  { id: 'm-acrylic-trang', name: 'Acrylic bóng gương trắng', color: '#f4f3ef', pattern: 'plain', size: 1000, roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.03 },
+  { id: 'm-laminate-soi', name: 'Laminate vân sồi', color: '#c19a6b', pattern: 'wood', size: 600, roughness: 0.45, clearcoat: 0.15, clearcoatRoughness: 0.4 },
+  { id: 'm-mdf-chong-am', name: 'MDF lõi xanh chống ẩm phủ trắng', color: '#ecebe6', pattern: 'plain', size: 1000, roughness: 0.5 },
+  { id: 'm-picomat', name: 'Nhựa Picomat trắng', color: '#f1f0ec', pattern: 'plain', size: 1000, roughness: 0.45 },
+  { id: 'm-go-gu', name: 'Gỗ gụ đỏ', color: '#6e2f1f', pattern: 'wood', size: 500, roughness: 0.4, clearcoat: 0.5, clearcoatRoughness: 0.2 },
+  { id: 'm-go-xoan-dao', name: 'Gỗ xoan đào', color: '#9a4f36', pattern: 'wood', size: 600, roughness: 0.5, clearcoat: 0.3, clearcoatRoughness: 0.3 },
+  { id: 'm-vai-nhung', name: 'Vải nhung xanh rêu', color: '#4f5d45', pattern: 'fabric', size: 200, roughness: 0.9, sheen: 0.9 },
+  { id: 'm-da-pu', name: 'Da PU kem', color: '#d9cbb5', pattern: 'concrete', size: 300, roughness: 0.5, sheen: 0.2, bump: 0.15 },
+  { id: 'm-da-thach-anh', name: 'Đá thạch anh trắng vân mây', color: '#f0eeea', pattern: 'marble', size: 1400, roughness: 0.2, clearcoat: 0.7, clearcoatRoughness: 0.06 },
+  { id: 'm-da-kim-sa', name: 'Đá granite đen kim sa', color: '#1f2023', pattern: 'marble', size: 800, roughness: 0.25, clearcoat: 0.7, clearcoatRoughness: 0.06 },
+  { id: 'm-guong', name: 'Gương', color: '#dfe6ea', pattern: 'plain', size: 1000, roughness: 0.02, metalness: 1 },
+  { id: 'm-may-tre', name: 'Mây tre đan', color: '#c8a26b', pattern: 'fabric', size: 120, roughness: 0.85, bump: 0.7 },
+  { id: 'm-su-trang', name: 'Sứ trắng', color: '#f3f3f1', pattern: 'plain', size: 1000, roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 }
 ]
+
+/** Độ nổi vân mặc định theo loại vân (khi vật liệu không ghi bump). */
+export const DEFAULT_BUMP: Record<MaterialPattern, number> = { plain: 0, wood: 0.3, marble: 0.08, tile: 0.6, brick: 0.8, concrete: 0.35, fabric: 0.6, metal: 0.2 }
+
+/** Độ nổi vân thực dùng của vật liệu (0 là không có bản đồ pháp tuyến). */
+export function bumpOf(m: Material3): number {
+  if (m.bump !== undefined) return m.bump
+  return m.texture ? 0.3 : DEFAULT_BUMP[m.pattern ?? 'plain']
+}
+
+/**
+ * Màu nền hợp lệ về vật lý: vật liệu thật không phản xạ quá ~94% hay dưới ~3% ánh sáng.
+ * Kẹp từng kênh sRGB vào 30..240 để sơn trắng không "trắng hơn trắng" và đen không thành hố đen khi render.
+ */
+export function pbrSafeColor(hex: string): string {
+  return '#' + [1, 3, 5].map((i) => Math.min(240, Math.max(30, parseInt(hex.slice(i, i + 2), 16))).toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Bản đồ pháp tuyến (RGBA, quy ước glTF/OpenGL, +Y lên) từ ảnh độ cao xám w × h, lặp liền ở mép.
+ * height: giá trị 0..1 mỗi điểm ảnh. strength: 0..1.
+ */
+export function heightToNormal(height: ArrayLike<number>, w: number, h: number, strength: number): Uint8ClampedArray<ArrayBuffer> {
+  const out = new Uint8ClampedArray(w * h * 4)
+  const at = (x: number, y: number) => height[((y + h) % h) * w + ((x + w) % w)]!
+  const k = strength * 8
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    // Sobel
+    const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1))
+    // Ảnh đi từ trên xuống, trục V của vân đi lên: đảo dấu theo y
+    const dy = (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1)) - (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1))
+    let nx = -dx * k, ny = -dy * k, nz = 1
+    const l = Math.hypot(nx, ny, nz)
+    nx /= l; ny /= l; nz /= l
+    const o = (y * w + x) * 4
+    out[o] = (nx * 0.5 + 0.5) * 255; out[o + 1] = (ny * 0.5 + 0.5) * 255; out[o + 2] = (nz * 0.5 + 0.5) * 255; out[o + 3] = 255
+  }
+  return out
+}
+
+/** Độ sáng 0..1 của ảnh RGBA, dùng làm ảnh độ cao. */
+export function luminance(rgba: ArrayLike<number>, n: number): Float32Array {
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) out[i] = (0.2126 * rgba[i * 4]! + 0.7152 * rgba[i * 4 + 1]! + 0.0722 * rgba[i * 4 + 2]!) / 255
+  return out
+}
+
+/** Bản đồ pháp tuyến của vân vẽ sẵn (cùng đầu vào ra cùng ảnh). Mạch gạch, ron gạch lõm vào. */
+export function patternNormalPixels(pattern: MaterialPattern, color: string, px = 256, strength = DEFAULT_BUMP[pattern]): Uint8ClampedArray<ArrayBuffer> {
+  const lum = luminance(patternPixels(pattern, color, px), px * px)
+  // Chia cho độ sáng trung bình để màu đậm hay nhạt đều nổi vân như nhau
+  let mean = 0
+  for (const v of lum) mean += v
+  mean = mean / lum.length || 1
+  for (let i = 0; i < lum.length; i++) lum[i] = lum[i]! / mean
+  // Gạch thẻ: vữa sáng hơn gạch nhưng lại lõm, nên đảo
+  if (pattern === 'brick') for (let i = 0; i < lum.length; i++) lum[i] = 1 - lum[i]!
+  return heightToNormal(lum, px, px, strength)
+}
 
 /** Gán vật liệu cho các mặt (vật liệu được chép vào mô hình). undefined là bỏ vật liệu. */
 export function setFaceMaterial(m: Model3, faceIds: Iterable<string>, mat: Material3 | undefined): Model3 {

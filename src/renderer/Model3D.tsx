@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { asToolMode, startTool, toolAllowed, type ToolMode } from '@core/toolMode'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { commit, createHistory, redo, undo, type History } from '@core/history'
 import {
   drawCircle, drawRectangle, drawPolygon, drawArc, arcPoints, bulgePoint, offsetFace, offsetPolygon, insetDistance, facePoints, splitFaceByPath, faceForSegment, onFaceEdge, faceTriangles, faceLoops, bounds, circlePoints, closestOnAxis, connectedFaces, copyFaces, deleteFaces, distance, dot, edges,
@@ -10,9 +12,13 @@ import {
 } from '@core/model3d'
 import { booleanOp, depthBehind, pushPullCut, setManifoldLoader, type BoolOp } from '@core/model3dBool'
 import manifoldWasm from 'manifold-3d/manifold.wasm?url'
-import { MATERIAL_LIBRARY, faceTrianglesUV, pruneMaterials, setFaceMaterial, textureMaterial, updateMaterial } from '@core/materials'
-import { addDimension, buildSheet, deleteDimensions, dimOffset, sheetToDxf, sheetToSvg, VIEW_LABEL, type ViewName } from '@core/drawing2d'
-import { runAiTool } from '@core/aiTools'
+import { MATERIAL_LIBRARY, bumpOf, faceTrianglesUV, pbrSafeColor, pruneMaterials, setFaceMaterial, textureMaterial, updateMaterial } from '@core/materials'
+import { addDimension, deleteDimensions, dimOffset } from '@core/drawing2d'
+import { SheetPanel } from './SheetPanel'
+import { BlockLibrary } from './BlockLibrary'
+import { imageAspect, svgToPng } from './sheetRender'
+import { resolveFaces, runAiTool } from '@core/aiTools'
+import { boundsOf, snapshot, type SnapView } from './aiSnapshot'
 import { faceLoopPath, followPath } from '@core/sweep'
 import { CloudOpenDialog, StorePublishDialog, openFromCloud, saveToCloud, type CloudRef } from './CloudModels'
 import { receiveModel3d } from './model3dInbox'
@@ -22,11 +28,27 @@ import { componentList, makeComponent, makeUnique, placeComponent, propagateComp
 import { runSkill, type Skill } from '@core/skills'
 import { setAiHandler } from './aiBridge'
 import { AiPanel } from './AiPanel'
-import { glbImages, shrinkImage, textureFor, thumbFor } from './materialTex'
-import { DEFAULT_FACE_COLOR, importMesh, modelFromScene, toGlb, toObj, toStl } from '@core/model3dIo'
+import { Menu } from './ui'
+import { PartsPanel, recordPaint } from './PartsPanel'
+import { ImageTo3dDialog, type ImageTo3dResult } from './ImageTo3dDialog'
+import { ProductPanel } from './ProductPanel'
+import { MaterialLibDialog } from './MaterialLibDialog'
+import { fitImported } from '@core/imageTo3d'
+import { splitParts } from '@core/partSplit'
+import { guessRoles } from '@core/partSkills'
+import { buildProduct, productList, productSummary } from '@core/products'
+import { applyPaints } from '@core/productTypes'
+import { glbImages, normalFor, roughnessFor, shrinkImage, textureFor, thumbFor } from './materialTex'
+import { DEFAULT_FACE_COLOR, importMesh, modelFromScene, toObj, toStl } from '@core/model3dIo'
+import { importAsset, writeAsset } from '@core/assetIo'
+import { packAsset, unpackAsset } from '@core/sdrawAsset'
+import { version as APP_VERSION } from '../../package.json'
 import { buildScene } from '@core/scene3d'
 import type { Sample, SdrawDoc } from '@core/types'
 import { useRooms } from './View3D'
+
+// Path tracer chỉ nạp khi bấm Render nhanh
+const QuickRender = lazy(() => import('./QuickRender').then((m) => ({ default: m.QuickRender })))
 
 // Phép toán khối chạy WebAssembly của Manifold, nạp file .wasm đã đóng gói cùng ứng dụng
 setManifoldLoader(async () => (await import('manifold-3d')).default({ locateFile: () => manifoldWasm }))
@@ -65,6 +87,26 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: 'tape', label: 'Đo', key: 'T', hint: 'Bấm hai điểm để đo khoảng cách.' },
   { id: 'orbit', label: 'Xoay cảnh', key: 'O', hint: 'Kéo chuột trái để xoay. Ở mọi công cụ: kéo chuột giữa để xoay, chuột phải để dời, cuộn để phóng to.' }
 ]
+
+const TOOL_GROUPS: { title: string; ids: Tool[] }[] = [
+  { title: 'Chọn và xem', ids: ['select', 'orbit'] },
+  { title: 'Vẽ', ids: ['line', 'arc', 'rect', 'circle'] },
+  { title: 'Dựng khối', ids: ['pushpull', 'offset', 'follow'] },
+  { title: 'Biến đổi', ids: ['move', 'rotate', 'scale'] },
+  { title: 'Đo và ghi', ids: ['dim', 'tape'] }
+]
+type SideTab = 'shape' | 'lib' | 'color' | 'ai' | 'out'
+/** Bảng bên theo luồng: hình khối → thư viện block → thành phần và màu → AI → xuất. */
+const SIDE_TABS: { id: SideTab; label: string; hint: string }[] = [
+  { id: 'shape', label: 'Hình khối', hint: 'Thông tin mô hình, lựa chọn, nhóm, cấu kiện, phép toán khối' },
+  { id: 'lib', label: 'Thư viện', hint: 'Mẫu dựng sẵn theo phòng (khách, thờ, ngủ, bếp, làm việc, tắm, lối vào), thiết bị và block của bạn' },
+  { id: 'color', label: 'Màu', hint: 'Thành phần, đổ màu, vật liệu thật, kho mẫu màu' },
+  { id: 'ai', label: 'AI', hint: 'AI và Skill hoàn thiện sản phẩm' },
+  { id: 'out', label: 'Xuất', hint: 'Render, xuất GLB/.sdrawpack/OBJ/STL, dàn trang bản vẽ PDF/DXF/ảnh, bảng thống kê vật liệu' }
+]
+let keptSideTab: SideTab = 'shape'
+const MODE_KEY = 'sdraw.model3dMode'
+function loadMode(): ToolMode { try { return asToolMode(localStorage.getItem(MODE_KEY)) } catch { return 'simple' } }
 
 const COLORS = ['#d9dee4', '#f4efe6', '#c9b79c', '#8d6e4f', '#7fa7b5', '#2fb4c4', '#e0a96d', '#a3b18a', '#b5838d', '#3d4a5c']
 const SNAP_LABEL: Record<SnapKind, string> = { vertex: 'Đỉnh', midpoint: 'Trung điểm', edge: 'Trên cạnh', none: '' }
@@ -147,17 +189,21 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
   const [cloud, setCloud] = useState<CloudRef | null>(() => kept?.cloud ?? null)
   const [cloudDlg, setCloudDlg] = useState<'open' | 'store' | 'gen3d' | null>(null)
   const [cloudBusy, setCloudBusy] = useState(false)
-  const [tool, setTool] = useState<Tool>('rect')
+  const [mode, setModeState] = useState<ToolMode>(loadMode)
+  const [tool, setTool] = useState<Tool>(() => startTool(loadMode()))
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [hover, setHover] = useState<Hit | null>(null)
   const [op, setOp] = useState<Op | null>(null)
   const [cursor, setCursor] = useState<Hit | null>(null)
   const [vcb, setVcb] = useState('')
   // Bản vẽ 2D
-  const [drawViews, setDrawViews] = useState<ViewName[]>(['top', 'front', 'right'])
-  const [drawHidden, setDrawHidden] = useState(false)
-  const [sheetSvg, setSheetSvg] = useState<string | null>(null)
   const [measure, setMeasure] = useState<string>('')
+  // Ảnh kéo thả vào khung 3D: mở hộp "Ảnh thành model trắng"
+  const [dropImage, setDropImage] = useState<{ src: string; name: string } | null>(null)
+  const [matLib, setMatLib] = useState(false)
+  const [quickRender, setQuickRender] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+  const imgInput = useRef<HTMLInputElement>(null)
   const model = history.present
   const hoverFaceId = hover?.faceId ?? null
   const rooms = useRooms(props.doc, props.link)
@@ -170,7 +216,13 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
   const three = useRef<{
     renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls
     model: THREE.Group; preview: THREE.Group; marker: THREE.Mesh
+    env: THREE.Texture; hemi: THREE.HemisphereLight; sun: THREE.DirectionalLight; ground: THREE.Mesh
   } | null>(null)
+  // Hiển thị thật: vật liệu PBR, ánh sáng môi trường, đổ bóng, quản lý màu. Tắt để về kiểu phẳng dễ dựng hình.
+  const [sideTab, setSideTabState] = useState<SideTab>(keptSideTab)
+  const setSideTab = (t: SideTab) => { keptSideTab = t; setSideTabState(t) }
+  const [pbr, setPbr] = useState<boolean>(() => { try { return localStorage.getItem('sdraw.view3d.pbr') !== '0' } catch { return true } })
+  useEffect(() => { try { localStorage.setItem('sdraw.view3d.pbr', pbr ? '1' : '0') } catch { /* bỏ qua */ } }, [pbr])
 
   const apply = useCallback((next: Model3) => {
     // Sửa một bản cấu kiện thì các bản khác đổi theo
@@ -198,16 +250,35 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
     controls.mouseButtons = { LEFT: null as unknown as THREE.MOUSE, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.PAN }
     controls.target.set(0, 0, 0)
     controls.update()
-    scene.add(new THREE.HemisphereLight('#ffffff', '#8a9aa6', 1.6))
+    const hemi = new THREE.HemisphereLight('#ffffff', '#8a9aa6', 1.6)
+    scene.add(hemi)
     const sun = new THREE.DirectionalLight('#ffffff', 1.4)
     sun.position.set(4, -6, 10)
-    scene.add(sun)
+    sun.shadow.mapSize.set(2048, 2048)
+    sun.shadow.bias = -0.0004
+    sun.shadow.normalBias = 0.02
+    scene.add(sun, sun.target)
+    // Ánh sáng môi trường dạng căn phòng (có sẵn trong three.js), lọc sẵn cho vật liệu PBR
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const room = new RoomEnvironment()
+    const env = pmrem.fromScene(room, 0.04).texture
+    room.dispose()
+    pmrem.dispose()
+    // Nền nhận bóng: trong suốt, chỉ hiện phần bóng đổ
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.ShadowMaterial({ opacity: 0.22 }))
+    ground.position.z = -0.0005
+    ground.receiveShadow = true
+    ground.visible = false
+    scene.add(ground)
     const grid = new THREE.GridHelper(40, 40, '#9fb3bf', '#d3dde3')
     grid.rotateX(Math.PI / 2)
+    grid.name = 'helper'
     scene.add(grid)
     const axis = (to: [number, number, number], color: string) => {
       const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(...to)])
-      scene.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color })))
+      const line = new THREE.Line(g, new THREE.LineBasicMaterial({ color }))
+      line.name = 'helper'
+      scene.add(line)
     }
     axis([20, 0, 0], '#d1495b'); axis([0, 20, 0], '#2a9d8f'); axis([0, 0, 20], '#3a6ea5')
     const modelGroup = new THREE.Group(); modelGroup.scale.setScalar(0.001); scene.add(modelGroup)
@@ -216,7 +287,7 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
     marker.renderOrder = 10
     marker.visible = false
     scene.add(marker)
-    three.current = { renderer, scene, camera, controls, model: modelGroup, preview, marker }
+    three.current = { renderer, scene, camera, controls, model: modelGroup, preview, marker, env, hemi, sun, ground }
     const resize = () => {
       const w = el.clientWidth, h = Math.max(el.clientHeight, 360)
       renderer.setSize(w, h)
@@ -231,11 +302,29 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
       ro.disconnect()
       renderer.setAnimationLoop(null)
       controls.dispose()
+      env.dispose()
       renderer.dispose()
       renderer.domElement.remove()
       three.current = null
     }
   }, [])
+
+  // Chế độ hiển thị: thật (PBR, tone mapping Khronos PBR Neutral giữ đúng màu sản phẩm) hoặc phẳng
+  useEffect(() => {
+    const t = three.current
+    if (!t) return
+    t.renderer.outputColorSpace = THREE.SRGBColorSpace
+    t.renderer.toneMapping = pbr ? THREE.NeutralToneMapping : THREE.NoToneMapping
+    t.renderer.toneMappingExposure = 1
+    t.renderer.shadowMap.enabled = pbr
+    t.renderer.shadowMap.type = THREE.PCFShadowMap
+    t.scene.environment = pbr ? t.env : null
+    t.scene.environmentIntensity = 0.55
+    t.hemi.intensity = pbr ? 0.1 : 1.6
+    t.sun.intensity = pbr ? 1.8 : 1.4
+    t.sun.castShadow = pbr
+    t.ground.visible = pbr
+  }, [pbr])
 
   useEffect(() => {
     const t = three.current
@@ -260,7 +349,10 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
     const g = t.model
     g.children.forEach((c) => {
       (c as THREE.Mesh).geometry?.dispose()
-      if (c instanceof THREE.Sprite) { c.material.map?.dispose(); c.material.dispose() }
+      if (c instanceof THREE.Sprite) c.material.map?.dispose()
+      // Texture vân dùng chung qua bộ đệm nên không huỷ, chỉ huỷ chất liệu
+      const cm = (c as THREE.Mesh).material
+      if (cm) (Array.isArray(cm) ? cm : [cm]).forEach((x) => x.dispose())
     })
     g.clear()
     const pos: number[] = [], col: number[] = []
@@ -278,7 +370,7 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
         for (const { tri, uv } of faceTrianglesUV(shown, f, mat.size)) tri.forEach((p, i) => { b!.pos.push(...p); b!.col.push(c.r, c.g, c.b); b!.uv.push(uv[i]![0], uv[i]![1]) })
         continue
       }
-      const c = tint(f, new THREE.Color(f.color ?? DEFAULT_FACE_COLOR))
+      const c = tint(f, new THREE.Color(pbr ? pbrSafeColor(f.color ?? DEFAULT_FACE_COLOR) : f.color ?? DEFAULT_FACE_COLOR))
       for (const tri of faceTriangles(shown, f)) for (const p of tri) { pos.push(...p); col.push(c.r, c.g, c.b) }
     }
     const meshOpts = { vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }
@@ -287,7 +379,9 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
       geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
       geo.computeVertexNormals()
-      g.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial(meshOpts)))
+      const mesh = new THREE.Mesh(geo, pbr ? new THREE.MeshStandardMaterial({ ...meshOpts, roughness: 0.8, metalness: 0 }) : new THREE.MeshLambertMaterial(meshOpts))
+      mesh.castShadow = mesh.receiveShadow = pbr
+      g.add(mesh)
     }
     for (const [id, b] of byMat) {
       const mat = shown.materials![id]!
@@ -296,7 +390,38 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
       geo.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3))
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2))
       geo.computeVertexNormals()
-      g.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ ...meshOpts, map: textureFor(mat) })))
+      let material: THREE.Material
+      if (pbr) {
+        const normalMap = normalFor(mat)
+        const roughnessMap = roughnessFor(mat)
+        const k = bumpOf(mat)
+        material = new THREE.MeshPhysicalMaterial({
+          ...meshOpts, map: textureFor(mat),
+          roughness: mat.roughness ?? 0.8, metalness: mat.metalness ?? 0,
+          ...(normalMap ? { normalMap, normalScale: new THREE.Vector2(k * 2, k * 2) } : {}),
+          ...(roughnessMap ? { roughnessMap } : {}),
+          transmission: mat.transmission ?? 0, ior: mat.ior ?? 1.5, thickness: mat.transmission ? 0.006 : 0,
+          clearcoat: mat.clearcoat ?? 0, clearcoatRoughness: mat.clearcoatRoughness ?? 0.1,
+          sheen: mat.sheen ?? 0, sheenRoughness: 0.6, sheenColor: new THREE.Color(pbrSafeColor(mat.color)).multiplyScalar(mat.sheen ?? 0)
+        })
+      } else material = new THREE.MeshLambertMaterial({ ...meshOpts, map: textureFor(mat) })
+      const mesh = new THREE.Mesh(geo, material)
+      mesh.castShadow = !mat.transmission && pbr
+      mesh.receiveShadow = pbr
+      g.add(mesh)
+    }
+    // Ôm khung bóng đổ theo kích thước mô hình (cảnh tính bằng mét)
+    if (pbr && (pos.length || byMat.size)) {
+      const box = new THREE.Box3().setFromObject(g)
+      if (!box.isEmpty()) {
+        const c = box.getCenter(new THREE.Vector3()), r = Math.max(0.5, box.getSize(new THREE.Vector3()).length() / 2)
+        const sun = t.sun, cam = sun.shadow.camera
+        sun.target.position.copy(c)
+        sun.position.copy(c).add(new THREE.Vector3(0.35, -0.5, 0.8).normalize().multiplyScalar(r * 3))
+        cam.left = cam.bottom = -r * 1.2; cam.right = cam.top = r * 1.2
+        cam.near = 0.01; cam.far = r * 6
+        cam.updateProjectionMatrix()
+      }
     }
     const selVerts = new Set<string>()
     for (const id of selected) { const f = shown.faces[id]; if (f) faceLoops(f).flat().forEach((v) => selVerts.add(v)) }
@@ -320,7 +445,7 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
       g.add(labelSprite(mm(distance(d.a, d.b)).replace(' mm', ''), scale(add(pa, pb), 0.5)))
     }
     addLines(dimLines, '#1f5fff')
-  }, [shown, selected, hoverFaceId, tool])
+  }, [shown, selected, hoverFaceId, tool, pbr])
 
   // ---------- Xem trước nét vẽ ----------
   useEffect(() => {
@@ -396,9 +521,15 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
   const cancel = useCallback(() => { setOp(null); setVcb(''); setMeasure('') }, [])
 
   const pickTool = useCallback((t: Tool) => {
+    if (!toolAllowed(t, mode)) { notify(`Công cụ ${TOOLS.find((x) => x.id === t)?.label ?? t} có ở Chế độ chuyên sâu (nút Chuyên sâu ở trên khung công cụ).`); return }
     setTool(t); setOp(null); setVcb(''); setMeasure('')
     if (t === 'move' && selected.size === 0) notify('Chọn hình cần di chuyển trước (công cụ Chọn).')
-  }, [selected, notify])
+  }, [selected, notify, mode])
+  const setMode = useCallback((m: ToolMode) => {
+    setModeState(m)
+    try { localStorage.setItem(MODE_KEY, m) } catch { /* bỏ qua */ }
+    if (!toolAllowed(tool, m)) { setTool(startTool(m)); setOp(null); setVcb(''); setMeasure('') }
+  }, [tool])
 
   // ---------- Hoàn tất thao tác ----------
   const finishRect = useCallback((a: Vec3, b: Vec3, n: Vec3, host: string | null) => {
@@ -796,16 +927,37 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
       setCloudDlg(null); notify(`Đã mở "${r.name}" từ Socin`)
     } catch (e) { notify(`Không mở được: ${(e as Error).message}`, 'error') }
   }
-  const exportAs = async (kind: 'obj' | 'stl' | 'glb') => {
+  /** Ảnh nhỏ của khung 3D (PNG, cạnh dài 512 px) làm ảnh đại diện gói .sdrawpack. */
+  const thumbnailPng = async (): Promise<Uint8Array | undefined> => {
+    const t = three.current
+    if (!t) return undefined
+    t.renderer.render(t.scene, t.camera)
+    const src = t.renderer.domElement
+    const k = Math.min(1, 512 / Math.max(src.width, src.height, 1))
+    const c = document.createElement('canvas')
+    c.width = Math.max(1, Math.round(src.width * k)); c.height = Math.max(1, Math.round(src.height * k))
+    c.getContext('2d')?.drawImage(src, 0, 0, c.width, c.height)
+    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/png'))
+    return blob ? new Uint8Array(await blob.arrayBuffer()) : undefined
+  }
+  const exportAs = async (kind: 'obj' | 'stl' | 'glb' | 'sdrawpack') => {
     if (!faceList(model).length) { notify('Mô hình chưa có mặt nào để xuất.'); return }
     try {
-      const data = kind === 'obj' ? toObj(model, name) : kind === 'stl' ? toStl(model, name) : toGlb(model, await glbImages(model.materials))
+      let data: string | Uint8Array
+      if (kind === 'obj') data = toObj(model, name)
+      else if (kind === 'stl') data = toStl(model, name)
+      else {
+        // GLB luôn theo chuẩn SDraw Asset v1: vẫn là glTF chuẩn, thêm thành phần và thông tin sản phẩm
+        const { glb, asset } = writeAsset(model, await glbImages(model.materials), { name: name || 'Model S Draw', generator: `S Draw ${APP_VERSION}` })
+        data = kind === 'glb' ? glb : packAsset(glb, asset, await thumbnailPng())
+      }
       const p = await window.sdraw.exportModel3d(kind, data, name)
       if (p) notify(`Đã xuất ${p}`)
     } catch (e) { notify(`Không xuất được: ${(e as Error).message}`, 'error') }
   }
   // ---------- Lệnh từ AI và skill ----------
   const nameRef = useRef(name); nameRef.current = name
+  const pathRef = useRef(path); pathRef.current = path
   const commitAi = useCallback((next: Model3) => {
     const wasEmpty = !faceList(modelRef.current).length
     modelRef.current = next
@@ -817,34 +969,91 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
     const r = await runSkill({ model: m, name: nameRef.current, glbImages: () => glbImages(m.materials) }, s, params)
     commitAi(r.model)
     const last = [...r.results].reverse().find((x) => x.data)?.data
-    return { text: `Đã chạy skill "${s.name}" (${r.results.length} bước)`, data: last }
+    const files = r.results.flatMap((x) => (x.file ? [x.file] : []))
+    const text = s.id === 'chuoi-lenh' ? `Đã chạy chuỗi ${r.results.length} lệnh` : `Đã chạy skill "${s.name}" (${r.results.length} bước)`
+    return { text, data: last, files }
   }, [commitAi])
   useEffect(() => {
     setAiHandler(async (call) => {
-      if (call.name === 'undo') { setHistory((h) => undo(h)); return { ok: true, text: 'Đã hoàn tác' } }
+      const a = call.args
+      switch (call.name) {
+        case 'undo': setHistory((h) => undo(h)); return { ok: true, text: 'Đã hoàn tác' }
+        case 'redo': setHistory((h) => redo(h)); return { ok: true, text: 'Đã làm lại' }
+        case 'view_snapshot': {
+          const t = three.current
+          if (!t) return { ok: false, text: 'Khung 3D chưa sẵn sàng' }
+          const m = modelRef.current
+          const fs = Array.isArray(a['ids']) ? resolveFaces(m, a['ids'].filter((x): x is string => typeof x === 'string')) : undefined
+          const view = (typeof a['view'] === 'string' ? a['view'] : 'iso') as SnapView
+          const image = snapshot({ ...t, hide: [t.preview, t.marker] }, m, view, typeof a['width'] === 'number' ? a['width'] : 960, fs)
+          return { ok: true, text: `Ảnh khung 3D (${view}), ${faceList(m).length} mặt`, image }
+        }
+        case 'show': {
+          const m = modelRef.current
+          const fs = resolveFaces(m, Array.isArray(a['ids']) ? a['ids'].filter((x): x is string => typeof x === 'string') : [])
+          setSelected(new Set(fs))
+          if (boundsOf(m, fs)) frame({ ...m, faces: Object.fromEntries(fs.map((id) => [id, m.faces[id]!])) })
+          return { ok: true, text: `Đang chỉ ${fs.length} mặt cho người dùng` }
+        }
+        case 'new_model': {
+          commitAi(emptyModel())
+          setName(typeof a['name'] === 'string' && a['name'].trim() ? a['name'].trim().slice(0, 80) : 'Mô hình mới'); setPath(null); setCloud(null); setSelected(new Set())
+          notify('AI: bắt đầu mô hình mới (Hoàn tác để quay lại mô hình cũ)')
+          return { ok: true, text: 'Đã tạo mô hình trống' }
+        }
+        case 'set_model_name': {
+          const nm = typeof a['name'] === 'string' ? a['name'].trim().slice(0, 80) : ''
+          if (!nm) return { ok: false, text: 'Cần name' }
+          setName(nm); nameRef.current = nm
+          return { ok: true, text: `Đã đổi tên thành "${nm}"` }
+        }
+        case 'save_model': {
+          const m = modelRef.current
+          if (!faceList(m).length) return { ok: false, text: 'Mô hình chưa có mặt nào' }
+          if (pathRef.current) {
+            const p = await window.sdraw.saveModel3d(m, nameRef.current, pathRef.current)
+            return { ok: true, text: `Đã lưu: ${p}` }
+          }
+          return { ok: true, text: 'Đã lưu mô hình', file: { kind: 'sdraw3d', name: nameRef.current, data: JSON.stringify({ format: 'sdraw3d', name: nameRef.current, model: m }) } }
+        }
+        case '__export_glb': {
+          const m = modelRef.current
+          if (!faceList(m).length) return { ok: false, text: 'Mô hình chưa có mặt nào' }
+          return { ok: true, text: 'GLB', file: { kind: 'glb', name: nameRef.current, data: writeAsset(m, await glbImages(m.materials), { name: nameRef.current || 'Model S Draw', generator: `S Draw ${APP_VERSION}` }).glb } }
+        }
+        case '__import_glb': {
+          if (!(call.data instanceof Uint8Array)) return { ok: false, text: 'Thiếu dữ liệu GLB' }
+          const nm = typeof a['name'] === 'string' ? a['name'] : 'Mô hình AI'
+          const r = importMesh(modelRef.current, 'glb', call.data, nm)
+          commitAi(r.model); frame(r.model)
+          notify(`AI: đã đưa "${nm}" vào mô hình`)
+          return { ok: true, text: `Đã đưa mô hình vào, nhóm ${r.groupId}`, data: { group_id: r.groupId, skipped: r.skipped } }
+        }
+      }
       if (call.name === 'run_skill' && call.skill) {
-        const r = await runSkillHere(call.skill, (call.args['params'] ?? {}) as Record<string, unknown>)
+        const r = await runSkillHere(call.skill, (a['params'] ?? {}) as Record<string, unknown>)
         notify(`AI: ${r.text}`)
-        return { ok: true, text: r.text, ...(r.data ? { data: r.data } : {}) }
+        return { ok: true, text: r.text, ...(r.data ? { data: r.data } : {}), ...(r.files.length ? { files: r.files } : {}) }
       }
       const m = modelRef.current
-      const r = await runAiTool({ model: m, name: nameRef.current, glbImages: () => glbImages(m.materials) }, call.name, call.args)
+      const r = await runAiTool({ model: m, name: nameRef.current, glbImages: () => glbImages(m.materials), svgToPng: (svg) => svgToPng(svg), perspective: async () => { const p = await perspectiveShot(); if (!p) throw new Error('Khung 3D chưa sẵn sàng'); return p } }, call.name, a)
       if (r.model) { commitAi(r.model); notify(`AI: ${r.text}`) }
       return { ok: true, text: r.text, ...(r.data ? { data: r.data } : {}), ...(r.file ? { file: r.file } : {}) }
     })
     return () => setAiHandler(null)
-  }, [commitAi, runSkillHere, notify])
+  }, [commitAi, runSkillHere, notify, frame])
 
-  const makeSheet = () => buildSheet(model, drawViews, name || 'Bản vẽ', { hidden: drawHidden })
-  const previewSheet = () => {
-    try { setSheetSvg(sheetToSvg(makeSheet())) } catch (e) { notify((e as Error).message, 'error') }
-  }
-  const exportSheet = async (kind: 'pdf' | 'dxf') => {
-    try {
-      const sh = makeSheet()
-      const p = await window.sdraw.exportModel3d(kind, kind === 'pdf' ? sheetToSvg(sh) : sheetToDxf(sh), `${name || 'ban-ve'} - ban ve`)
-      if (p) notify(`Đã xuất bản vẽ (tỉ lệ 1:${sh.scale}): ${p}`)
-    } catch (e) { notify(`Không xuất được bản vẽ: ${(e as Error).message}`, 'error') }
+  /** Ảnh phối cảnh có màu thật cho tờ bản vẽ, và ảnh nhỏ cho block người dùng. */
+  const perspectiveShot = useCallback(async (): Promise<{ src: string; aspect: number } | null> => {
+    const t = three.current
+    if (!t) return null
+    // Ảnh cho bản vẽ: bỏ lưới nền và trục toạ độ
+    const src = snapshot({ ...t, hide: [t.preview, t.marker, ...t.scene.children.filter((o) => o.name === 'helper')] }, modelRef.current, 'iso', 1400)
+    return { src, aspect: await imageAspect(src) }
+  }, [])
+  const thumbShot = (faceIds: string[]): string | null => {
+    const t = three.current
+    return t ? snapshot({ ...t, hide: [t.preview, t.marker] }, modelRef.current, 'iso', 256, faceIds) : null
   }
   const pickTexture = async () => {
     if (!selInfo.ids.length) { notify('Chọn mặt cần dán vân trước.'); return }
@@ -862,27 +1071,55 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
     try {
       const f = await window.sdraw.importModel3d()
       if (!f) return
+      if (f.kind === 'glb' || f.kind === 'sdrawpack') {
+        // GLB và gói SDraw: giữ thành phần (mỗi lưới một nhóm); tệp chuẩn SDraw còn giữ vai trò, vật liệu, phương án màu
+        const glb = f.kind === 'sdrawpack' ? unpackAsset(f.data).glb : f.data
+        const r = importAsset(model, glb, f.name)
+        apply(r.model)
+        const ids = new Set(r.groupIds)
+        setSelected(new Set(faceList(r.model).filter((x) => x.group && ids.has(x.group)).map((x) => x.id)))
+        frame(r.model)
+        notify(r.asset
+          ? `Đã nhập "${r.asset.name}" (SDraw Asset ${r.asset.version}, ${r.groupIds.length} thành phần)${r.check.warnings.length ? `. Lưu ý: ${r.check.warnings[0]}` : ''}`
+          : `Đã nhập ${f.name}, ${r.groupIds.length} thành phần. GLB được coi là mét.`)
+        return
+      }
       const r = importMesh(model, f.kind, f.data, f.name)
       apply(r.model)
       setSelected(new Set(faceList(r.model).filter((x) => x.group === r.groupId).map((x) => x.id)))
       frame(r.model)
-      notify(`Đã nhập ${f.name}${r.skipped ? `, bỏ ${r.skipped} tam giác hỏng` : ''}. OBJ và STL được coi là milimét, GLB là mét.`)
+      notify(`Đã nhập ${f.name}${r.skipped ? `, bỏ ${r.skipped} tam giác hỏng` : ''}. OBJ và STL được coi là milimét.`)
     } catch (e) { notify(`Không nhập được: ${(e as Error).message}`, 'error') }
   }
   // Mô hình gửi tới từ Store
   const applyRef = useRef(apply); applyRef.current = apply
   useEffect(() => receiveModel3d((d) => {
     try {
+      if (d.kind === 'product') {
+        // Đặt bên phải mô hình đang có (cách 500 mm), mặt trước hướng -Y như mọi block
+        const cur = modelRef.current
+        const b = bounds(cur)
+        const r = buildProduct(cur, d.block, { ...d.params, ...(d.front ? { front: d.front } : {}) }, b ? [Math.round(b.max[0] + 500), 0, 0] : [0, 0, 0], 0, d.name)
+        const m = applyPaints(r.model, r.groupIds, d.paints)
+        applyRef.current(m); setSelected(new Set()); frame(m)
+        if (!b && name === 'Mô hình mới') setName(d.name)
+        setTool('select'); setSideTab('shape')
+        notify(`Đã đưa "${d.name}" vào Dựng 3D (${r.groupIds.length} bộ phận). Sửa tiếp ở bảng Sản phẩm bên phải.`)
+        return
+      }
       if (d.kind === 'sketch') {
         // Đặt bên phải mô hình đang có (cách 500 mm) để không chồng lên
         const cur = modelRef.current
         const b = bounds(cur)
-        const r = addSketchTo3d(cur, d.doc, b ? [Math.round(b.max[0] + 500), 0, 0] : [0, 0, 0])
+        const r = addSketchTo3d(cur, d.doc, b ? [Math.round(b.max[0] + 500), 0, 0] : [0, 0, 0], { replace: true })
         if (!r.groupIds.length) { notify('Bản phác thảo chưa có hình khép kín nào để dựng 3D. Khép kín nét vẽ (bấm lại nút đầu) rồi thử lại.', 'error'); return }
-        applyRef.current(r.model); setSelected(new Set(r.groupIds.flatMap((g) => faceList(r.model).filter((f) => f.group === g).map((f) => f.id)))); frame(r.model)
+        // Món theo thông số: không chọn sẵn để thấy màu vật liệu thật; bảng Sản phẩm tự hiện món này
+        applyRef.current(r.model); setSelected(r.mode === 'parts' ? new Set() : new Set(r.groupIds.flatMap((g) => faceList(r.model).filter((f) => f.group === g).map((f) => f.id)))); frame(r.model)
         if (!b && name === 'Mô hình mới') setName(d.name || 'Phác thảo')
+        if (r.mode === 'parts') { setTool('select'); setSideTab('shape') }
+        const issues = r.productId ? productSummary(r.model, r.productId)?.issues ?? [] : []
         notify(r.mode === 'parts'
-          ? `Đã dựng "${d.name}" thành ${r.groupIds.length} bộ phận theo thông số phác thảo. Mỗi bộ phận là một nhóm, dùng Đẩy kéo để chỉnh.`
+          ? `${r.updated ? 'Đã cập nhật' : 'Đã dựng'} "${d.name}" (${r.groupIds.length} bộ phận, đã có vật liệu). Sửa kích thước ở bảng Sản phẩm bên phải${issues.length ? `. Có ${issues.length} lưu ý về kích thước` : ''}.`
           : `Đã đùn ${r.groupIds.length} hình khép kín của "${d.name}" lên cao ${d.doc.heightMm > 0 ? d.doc.heightMm : DEFAULT_HEIGHT_MM} mm${r.skipped ? `, bỏ qua ${r.skipped} hình tự cắt hoặc quá nhỏ` : ''}.`)
         return
       }
@@ -891,20 +1128,20 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
         if (doc.format !== 'sdraw3d' || !isModel3(doc.model)) throw new Error('Tệp không phải mô hình S Draw hợp lệ')
         const nm = typeof doc.name === 'string' && doc.name ? doc.name : d.name.replace(/\.sdraw3d$/i, '')
         setHistory(createHistory(doc.model)); setName(nm); setPath(null); setCloud(null); setSelected(new Set()); frame(doc.model)
-        notify(`Đã mở "${nm}" từ Store`)
+        notify(`Đã mở "${nm}" từ ${d.from ?? 'Store'}`)
       } else {
-        const r = importMesh(modelRef.current, 'glb', d.data, d.name)
+        const r = importAsset(modelRef.current, d.data, d.name)
         applyRef.current(r.model); frame(r.model)
-        notify(`Đã nhập ${d.name} từ Store vào mô hình đang mở`)
+        notify(`Đã nhập ${r.asset?.name ?? d.name} từ Store vào mô hình đang mở (${r.groupIds.length} thành phần)`)
       }
     } catch (e) { notify(`Không mở được: ${(e as Error).message}`, 'error') }
   }), [frame, notify, name])
   const fromLayout = () => {
-    const m = modelFromScene(buildScene(rooms, props.catalog))
+    const m = modelFromScene(buildScene(rooms, props.catalog), props.catalog)
     if (!faceList(m).length) { notify('Bố cục phòng chưa có gì để dựng.'); return }
     setHistory((h) => commit(h, m)); setSelected(new Set()); cancel(); frame(m)
     if (name === 'Mô hình mới') setName(props.doc.name || 'Phòng')
-    notify('Đã dựng sàn, tường và đồ nội thất từ bố cục phòng. Mỗi món là một nhóm, dùng Đẩy kéo để chỉnh.')
+    notify(`Đã dựng sàn, tường và đồ nội thất từ bố cục phòng${productList(m).length ? `; ${productList(m).length} món từ phác thảo được dựng đủ bộ phận và vật liệu, sửa kích thước ở bảng Sản phẩm` : ''}.`)
   }
 
   // ---------- Thông tin lựa chọn ----------
@@ -921,151 +1158,270 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
   const toolDef = TOOLS.find((t) => t.id === tool)!
   const status = [cursor?.snap && cursor.snap !== 'none' ? SNAP_LABEL[cursor.snap] : '', measure].filter(Boolean).join(' · ')
 
+  const pickDropImage = (f: File | undefined) => {
+    if (!f) return
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { notify('Ảnh phải là PNG, JPEG hoặc WebP', 'error'); return }
+    if (f.size > 20 * 1024 * 1024) { notify('Ảnh lớn hơn 20 MB', 'error'); return }
+    const r = new FileReader()
+    r.onload = () => setDropImage({ src: String(r.result), name: f.name })
+    r.readAsDataURL(f)
+  }
+  const onWhiteModel = (res: ImageTo3dResult) => {
+    try {
+      const cur = modelRef.current
+      const b = bounds(cur)
+      const imp = importMesh(cur, 'glb', res.data, res.name)
+      const fit = fitImported(imp.model, imp.groupId, { ...res.size, place: b ? [Math.round(b.max[0] + 600), 0, 0] : [0, 0, 0] })
+      let m = res.skill ? { ...fit.model, productSkill: res.skill } : fit.model
+      let note = `Đã dựng model trắng ${fit.size.map((v) => Math.round(v)).join(' × ')} mm`
+      if (res.splitParts) {
+        const ids = faceList(m).filter((f) => f.group === imp.groupId).map((f) => f.id)
+        const sp = splitParts(m, 'crease', ids)
+        m = guessRoles(sp.model, res.skill).model
+        note += `, tách ${sp.groupIds.length} thành phần. Đổ vật liệu ở bảng Thành phần.`
+        apply(m); setSelected(new Set(sp.groupIds.flatMap((g) => faceList(m).filter((f) => f.group === g).map((f) => f.id))))
+      } else {
+        apply(m); setSelected(new Set(faceList(m).filter((f) => f.group === imp.groupId).map((f) => f.id)))
+      }
+      frame(m); setDropImage(null); notify(note)
+    } catch (e) { notify(`Không nhập được mô hình: ${(e as Error).message}`, 'error') }
+  }
+
   return (
     <div className="page model3d">
       <div className="row model3d-bar">
         <input className="model3d-name" aria-label="Tên mô hình" value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn" onClick={newModel}>Mô hình mới</button>
-        <button className="btn" onClick={() => void open()}>Mở mô hình…</button>
-        <button className="btn" onClick={() => void save()}>Lưu mô hình</button>
-        <button className="btn" onClick={() => void importFile()}>Nhập OBJ/STL/GLB…</button>
-        <button className="btn" onClick={fromLayout}>Dựng từ bố cục phòng</button>
+        <Menu label="Tệp">
+          <button onClick={newModel}>Mô hình mới</button>
+          <button onClick={() => void open()}>Mở mô hình…</button>
+          <button onClick={() => void save()}>Lưu mô hình</button>
+          <button onClick={() => void save(true)}>Lưu thành…</button>
+          <hr />
+          <button onClick={() => void importFile()}>Nhập OBJ/STL/GLB…</button>
+          <button onClick={fromLayout}>Dựng từ bố cục phòng</button>
+        </Menu>
         <button className="btn" onClick={() => setCloudDlg('gen3d')}>Tạo hình bằng AI…</button>
+        <button className="btn" title="Hoặc kéo thả ảnh vào khung 3D" onClick={() => imgInput.current?.click()}>Ảnh → model trắng…</button>
+        <input ref={imgInput} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { pickDropImage(e.target.files?.[0]); e.target.value = '' }} />
         {props.online && (
-          <>
-            <button className="btn" disabled={cloudBusy} onClick={() => void cloudSave()} title={cloud ? `Đang liên kết bản ${cloud.rev} trên Socin` : 'Lưu một bản lên Socin của doanh nghiệp'}>{cloud ? 'Lưu lên Socin' : 'Lưu lên Socin…'}</button>
-            {cloud && <button className="btn" disabled={cloudBusy} onClick={() => void cloudSave(true)}>Lưu bản mới lên Socin</button>}
-            <button className="btn" onClick={() => setCloudDlg('open')}>Mở từ Socin…</button>
-            <button className="btn" onClick={() => { if (faceList(model).length) setCloudDlg('store'); else notify('Mô hình chưa có mặt nào để đăng.') }}>Đăng lên Store…</button>
-          </>
+          <Menu label="Socin">
+            <button disabled={cloudBusy} onClick={() => void cloudSave()} title={cloud ? `Đang liên kết bản ${cloud.rev} trên Socin` : 'Lưu một bản lên Socin của doanh nghiệp'}>{cloud ? 'Lưu lên Socin' : 'Lưu lên Socin…'}</button>
+            {cloud && <button disabled={cloudBusy} onClick={() => void cloudSave(true)}>Lưu bản mới lên Socin</button>}
+            <button onClick={() => setCloudDlg('open')}>Mở từ Socin…</button>
+            <hr />
+            <button onClick={() => { if (faceList(model).length) setCloudDlg('store'); else notify('Mô hình chưa có mặt nào để đăng.') }}>Đăng lên Store…</button>
+          </Menu>
         )}
         <span className="grow" />
-        <button className="btn" aria-label="Hoàn tác" disabled={!history.past.length} onClick={() => setHistory(undo(history))}>↶</button>
-        <button className="btn" aria-label="Làm lại" disabled={!history.future.length} onClick={() => setHistory(redo(history))}>↷</button>
+        <div className="seg" role="group" aria-label="Kiểu hiển thị">
+          <button className={pbr ? 'seg-btn' : 'seg-btn on'} aria-pressed={!pbr} title="Kiểu phẳng, nhẹ máy, dễ dựng hình" onClick={() => setPbr(false)}>Phẳng</button>
+          <button className={pbr ? 'seg-btn on' : 'seg-btn'} aria-pressed={pbr} title="Vật liệu thật, ánh sáng môi trường, đổ bóng, màu đúng thực tế" onClick={() => setPbr(true)}>Thật</button>
+        </div>
+        <div className="btn-group" role="group" aria-label="Hoàn tác">
+          <button className="btn icon" aria-label="Hoàn tác" title="Hoàn tác (Ctrl+Z)" disabled={!history.past.length} onClick={() => setHistory(undo(history))}>↶</button>
+          <button className="btn icon" aria-label="Làm lại" title="Làm lại (Ctrl+Y)" disabled={!history.future.length} onClick={() => setHistory(redo(history))}>↷</button>
+        </div>
       </div>
       <div className="model3d-main">
         <div className="model3d-tools" role="toolbar" aria-label="Công cụ dựng hình">
-          {TOOLS.map((t) => (
-            <button key={t.id} className={tool === t.id ? 'tool on' : 'tool'} title={`${t.label} (${t.key})`} aria-pressed={tool === t.id} onClick={() => pickTool(t.id)}>
-              {t.label}<kbd>{t.key}</kbd>
-            </button>
+          <div className="seg tool-mode" role="group" aria-label="Chế độ công cụ">
+            <button className={mode === 'simple' ? 'seg-btn on' : 'seg-btn'} aria-pressed={mode === 'simple'} title="Chỉ công cụ chọn, xem, di chuyển, đo. Thêm món ở thẻ Thư viện hoặc Tạo sản phẩm, sửa bằng số." onClick={() => setMode('simple')}>Đơn giản</button>
+            <button className={mode === 'expert' ? 'seg-btn on' : 'seg-btn'} aria-pressed={mode === 'expert'} title="Đủ công cụ dựng hình: vẽ, đẩy kéo, offset, chạy dọc, co giãn" onClick={() => setMode('expert')}>Chuyên sâu</button>
+          </div>
+          {TOOL_GROUPS.map((g) => ({ ...g, ids: g.ids.filter((id) => toolAllowed(id, mode)) })).filter((g) => g.ids.length).map((g) => (
+            <div key={g.title} className="tool-group" role="group" aria-label={g.title}>
+              <div className="tool-title">{g.title}</div>
+              {g.ids.map((id) => TOOLS.find((t) => t.id === id)!).map((t) => (
+                <button key={t.id} className={tool === t.id ? 'tool on' : 'tool'} title={`${t.label} (${t.key})`} aria-pressed={tool === t.id} onClick={() => pickTool(t.id)}>
+                  {t.label}<kbd>{t.key === 'Space' ? '␣' : t.key}</kbd>
+                </button>
+              ))}
+            </div>
           ))}
+          {mode === 'simple' && <p className="hint tool-mode-hint">Thêm món ở thẻ Thư viện hoặc màn Tạo sản phẩm, bấm món để sửa bằng số. Cần vẽ tay, đẩy kéo thì bật Chuyên sâu.</p>}
         </div>
-        <div className="model3d-canvas" ref={host} onPointerMove={onMove} onClick={onClick} onDoubleClick={onDouble} onPointerLeave={() => { setHover(null) }} onContextMenu={(e) => e.preventDefault()} />
+        <div className={dragOver ? 'model3d-canvas drop' : 'model3d-canvas'} ref={host} onPointerMove={onMove} onClick={onClick} onDoubleClick={onDouble} onPointerLeave={() => { setHover(null) }} onContextMenu={(e) => e.preventDefault()}
+          onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.type.startsWith('image/'))) { e.preventDefault(); setDragOver(true) } }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => { e.preventDefault(); setDragOver(false); pickDropImage(e.dataTransfer.files[0]) }} />
         <aside className="model3d-side">
-          <h3>Mô hình</h3>
-          <ul className="side-list">
-            <li><span>Mặt</span><strong>{faceList(model).length}</strong></li>
-            <li><span>Nhóm</span><strong>{Object.keys(model.groups).length}</strong></li>
-          </ul>
-          <div className="chips">
-            <button className="chip" onClick={() => frame(model)}>Vừa khung</button>
-            <button className="chip" onClick={() => frame(model, [0.001, -0.001, 1])}>Trên</button>
-            <button className="chip" onClick={() => frame(model, [0, -1, 0.05])}>Trước</button>
-          </div>
-          <h3>Đang chọn</h3>
-          {selInfo.ids.length === 0 ? <p className="hint">Chưa chọn gì. Dùng công cụ Chọn (phím cách).</p> : (
-            <>
-              <ul className="side-list">
-                <li><span>Số mặt</span><strong>{selInfo.ids.length}</strong></li>
-                <li><span>Diện tích</span><strong>{(selInfo.area / 1e6).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} m²</strong></li>
-              </ul>
-              {selInfo.groups.length === 1 && (() => {
-                const g = model.groups[selInfo.groups[0]!]
-                const comp = g?.component ? componentList(model).find((c) => c.id === g.component) : undefined
-                return (
-                  <>
-                    <div className="field"><label htmlFor="gname">{comp ? 'Tên cấu kiện' : 'Tên nhóm'}</label>
-                      <div className="input-wrap"><input id="gname" value={g?.name ?? ''} onChange={(e) => apply(comp ? renameComponent(model, comp.id, e.target.value) : renameGroup(model, selInfo.groups[0]!, e.target.value))} /></div>
-                    </div>
-                    {comp && <p className="hint">Bản của cấu kiện "{comp.name}" ({comp.instances} bản). Sửa bản này thì mọi bản đổi theo.</p>}
-                  </>
-                )
-              })()}
-              <div className="swatches" role="group" aria-label="Màu mặt">
-                {COLORS.map((c) => <button key={c} className="swatch" style={{ background: c }} aria-label={`Màu ${c}`} onClick={() => apply(pruneMaterials(setFaceColor(model, selInfo.ids, c === DEFAULT_FACE_COLOR ? undefined : c)))} />)}
-              </div>
-              <h4 className="model3d-sub">Vật liệu</h4>
-              <div className="mat-grid" role="group" aria-label="Vật liệu">
-                {MATERIAL_LIBRARY.map((mt) => (
-                  <button key={mt.id} className={selInfo.material === mt.id ? 'mat on' : 'mat'} title={mt.name} aria-label={`Vật liệu ${mt.name}`} onClick={() => apply(setFaceMaterial(model, selInfo.ids, model.materials?.[mt.id] ?? mt))}>
-                    <img src={thumbFor(mt)} alt="" />
-                  </button>
-                ))}
-                {Object.values(model.materials ?? {}).filter((mt) => mt.texture).map((mt) => (
-                  <button key={mt.id} className={selInfo.material === mt.id ? 'mat on' : 'mat'} title={mt.name} aria-label={`Vật liệu ${mt.name}`} onClick={() => apply(setFaceMaterial(model, selInfo.ids, mt))}>
-                    <img src={thumbFor(mt)} alt="" />
-                  </button>
-                ))}
-              </div>
-              <div className="chips">
-                <button className="chip" onClick={() => void pickTexture()}>Ảnh vân…</button>
-                {selInfo.hasMaterial && <button className="chip" onClick={() => apply(setFaceMaterial(model, selInfo.ids, undefined))}>Bỏ vật liệu</button>}
-              </div>
-              {selInfo.material && model.materials?.[selInfo.material] && (
-                <div className="field"><label htmlFor="matsize">{model.materials[selInfo.material]!.name}: cỡ vân (mm)</label>
-                  <div className="input-wrap"><input id="matsize" type="number" min={10} step={10} value={model.materials[selInfo.material]!.size} onChange={(e) => { const v = Number(e.target.value); if (v >= 10) apply(updateMaterial(model, selInfo.material!, { size: v })) }} /></div>
-                </div>
-              )}
-              <div className="chips">
-                <button className="chip" onClick={doGroup}>Nhóm (G)</button>
-                {selInfo.instance
-                  ? <button className="chip" onClick={() => apply(makeUnique(model, selInfo.instance!))}>Tách riêng</button>
-                  : <button className="chip" onClick={doComponent}>Tạo cấu kiện</button>}
-                {selInfo.groups.length > 0 && <button className="chip" onClick={() => { let m = model; selInfo.groups.forEach((g) => { m = ungroup(m, g) }); apply(m) }}>Bỏ nhóm</button>}
-                <button className="chip" onClick={() => {
-                  const b = bounds({ ...model, faces: Object.fromEntries(selInfo.ids.map((id) => [id, model.faces[id]!])) })
-                  if (b) apply(rotateFacesZ(model, selInfo.ids, scale(add(b.min, b.max), 0.5), 90))
-                }}>Xoay 90°</button>
-                <button className="chip danger" onClick={delSelected}>Xoá</button>
-              </div>
-              {selInfo.solids === 2 && (
-                <div className="chips" role="group" aria-label="Phép toán khối">
-                  {(Object.keys(BOOL_LABEL) as BoolOp[]).map((k) => <button key={k} className="chip" disabled={busy} onClick={() => doBool(k)}>{BOOL_LABEL[k]}</button>)}
-                </div>
-              )}
-              {selInfo.solids === 2 && <p className="hint">Trừ khối: khoét khối chọn sau khỏi khối chọn trước.</p>}
-            </>
-          )}
-          {componentList(model).length > 0 && (
-            <>
-              <h3>Cấu kiện</h3>
-              <ul className="side-list comp-list">
-                {componentList(model).map((c) => (
-                  <li key={c.id}>
-                    <span>{c.name} <small>· {c.instances} bản</small></span>
-                    <button className="chip" onClick={() => placeMore(c.id)}>Đặt thêm</button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <h3>Xuất</h3>
-          <div className="chips">
-            <button className="chip" onClick={() => void exportAs('glb')}>GLB</button>
-            <button className="chip" onClick={() => void exportAs('obj')}>OBJ</button>
-            <button className="chip" onClick={() => void exportAs('stl')}>STL</button>
-            <button className="chip" onClick={() => void save(true)}>Lưu thành…</button>
-          </div>
-          <h3>Bản vẽ</h3>
-          <div className="draw-views" role="group" aria-label="Hình chiếu">
-            {(Object.keys(VIEW_LABEL) as ViewName[]).map((v) => (
-              <label key={v} className="check">
-                <input type="checkbox" checked={drawViews.includes(v)} onChange={(e) => setDrawViews((cur) => e.target.checked ? (Object.keys(VIEW_LABEL) as ViewName[]).filter((x) => x === v || cur.includes(x)) : cur.filter((x) => x !== v))} />
-                {VIEW_LABEL[v]}
-              </label>
+          <div className="side-tabs" role="tablist" aria-label="Bảng bên">
+            {SIDE_TABS.map((t) => (
+              <button key={t.id} role="tab" aria-selected={sideTab === t.id} className={sideTab === t.id ? 'side-tab on' : 'side-tab'} title={t.hint} onClick={() => setSideTab(t.id)}>{t.label}</button>
             ))}
-            <label className="check"><input type="checkbox" checked={drawHidden} onChange={(e) => setDrawHidden(e.target.checked)} />Vẽ nét khuất</label>
           </div>
-          <div className="chips">
-            <button className="chip" onClick={previewSheet}>Xem bản vẽ</button>
-            <button className="chip" onClick={() => void exportSheet('pdf')}>PDF</button>
-            <button className="chip" onClick={() => void exportSheet('dxf')}>DXF</button>
-          </div>
-          {Object.keys(model.dims ?? {}).length > 0 && (
-            <p className="hint">{Object.keys(model.dims!).length} kích thước đã ghi. <button className="linkish" onClick={() => apply(deleteDimensions(model, Object.keys(model.dims!)))}>Xoá hết</button></p>
+          <div className="side-body" role="tabpanel">
+          {sideTab === 'shape' && (
+            <>
+              <ProductPanel model={model} groups={selInfo.groups} apply={apply} select={(ids) => setSelected(new Set(ids))} notify={notify} />
+              <h3>Mô hình</h3>
+              <ul className="side-list">
+                <li><span>Mặt</span><strong>{faceList(model).length}</strong></li>
+                <li><span>Nhóm</span><strong>{Object.keys(model.groups).length}</strong></li>
+              </ul>
+              <div className="chips">
+                <button className="chip" onClick={() => frame(model)}>Vừa khung</button>
+                <button className="chip" onClick={() => frame(model, [0.001, -0.001, 1])}>Trên</button>
+                <button className="chip" onClick={() => frame(model, [0, -1, 0.05])}>Trước</button>
+              </div>
+              <h3>Đang chọn</h3>
+              {selInfo.ids.length === 0 ? <p className="hint">Chưa chọn gì. Dùng công cụ Chọn (phím cách).</p> : (
+                <>
+                  <ul className="side-list">
+                    <li><span>Số mặt</span><strong>{selInfo.ids.length}</strong></li>
+                    <li><span>Diện tích</span><strong>{(selInfo.area / 1e6).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} m²</strong></li>
+                  </ul>
+                  {selInfo.groups.length === 1 && (() => {
+                    const g = model.groups[selInfo.groups[0]!]
+                    const comp = g?.component ? componentList(model).find((c) => c.id === g.component) : undefined
+                    return (
+                      <>
+                        <div className="field"><label htmlFor="gname">{comp ? 'Tên cấu kiện' : 'Tên nhóm'}</label>
+                          <div className="input-wrap"><input id="gname" value={g?.name ?? ''} onChange={(e) => apply(comp ? renameComponent(model, comp.id, e.target.value) : renameGroup(model, selInfo.groups[0]!, e.target.value))} /></div>
+                        </div>
+                        {comp && <p className="hint">Bản của cấu kiện "{comp.name}" ({comp.instances} bản). Sửa bản này thì mọi bản đổi theo.</p>}
+                      </>
+                    )
+                  })()}
+                  <div className="chips">
+                    <button className="chip" onClick={doGroup}>Nhóm (G)</button>
+                    {selInfo.instance
+                      ? <button className="chip" onClick={() => apply(makeUnique(model, selInfo.instance!))}>Tách riêng</button>
+                      : <button className="chip" onClick={doComponent}>Tạo cấu kiện</button>}
+                    {selInfo.groups.length > 0 && <button className="chip" onClick={() => { let m = model; selInfo.groups.forEach((g) => { m = ungroup(m, g) }); apply(m) }}>Bỏ nhóm</button>}
+                    <button className="chip" onClick={() => {
+                      const b = bounds({ ...model, faces: Object.fromEntries(selInfo.ids.map((id) => [id, model.faces[id]!])) })
+                      if (b) apply(rotateFacesZ(model, selInfo.ids, scale(add(b.min, b.max), 0.5), 90))
+                    }}>Xoay 90°</button>
+                    <button className="chip danger" onClick={delSelected}>Xoá</button>
+                  </div>
+                  {selInfo.solids === 2 && (
+                    <div className="chips" role="group" aria-label="Phép toán khối">
+                      {(Object.keys(BOOL_LABEL) as BoolOp[]).map((k) => <button key={k} className="chip" disabled={busy} onClick={() => doBool(k)}>{BOOL_LABEL[k]}</button>)}
+                    </div>
+                  )}
+                  {selInfo.solids === 2 && <p className="hint">Trừ khối: khoét khối chọn sau khỏi khối chọn trước.</p>}
+                </>
+              )}
+              {componentList(model).length > 0 && (
+                <>
+                  <h3>Cấu kiện</h3>
+                  <ul className="side-list comp-list">
+                    {componentList(model).map((c) => (
+                      <li key={c.id}>
+                        <span>{c.name} <small>· {c.instances} bản</small></span>
+                        <button className="chip" onClick={() => placeMore(c.id)}>Đặt thêm</button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {Object.keys(model.dims ?? {}).length > 0 && (
+                <p className="hint">{Object.keys(model.dims!).length} kích thước đã ghi. <button className="linkish" onClick={() => apply(deleteDimensions(model, Object.keys(model.dims!)))}>Xoá hết</button></p>
+              )}
+            </>
           )}
-          <AiPanel notify={notify} onRunSkill={async (s, p) => { try { const r = await runSkillHere(s, p); notify(r.text) } catch (e) { notify((e as Error).message, 'error') } }} />
+          {sideTab === 'lib' && (
+            <BlockLibrary model={model} selected={selInfo.ids} apply={apply} select={(ids) => setSelected(new Set(ids))} notify={notify} thumb={thumbShot} />
+          )}
+          {sideTab === 'color' && (
+            <>
+              <h3>Màu và vật liệu</h3>
+              {selInfo.ids.length === 0 ? <p className="hint">Chọn mặt, khối hoặc một thành phần bên dưới để đổ màu và vật liệu.</p> : (
+                <>
+                  <p className="hint">Đang chọn {selInfo.ids.length} mặt{selInfo.groups.length === 1 ? ` · ${model.groups[selInfo.groups[0]!]?.name ?? 'nhóm'}` : ''}.</p>
+                  <div className="swatches" role="group" aria-label="Màu mặt">
+                    {COLORS.map((c) => <button key={c} className="swatch" style={{ background: c }} aria-label={`Màu ${c}`} onClick={() => apply(pruneMaterials(setFaceColor(model, selInfo.ids, c === DEFAULT_FACE_COLOR ? undefined : c)))} />)}
+                  </div>
+                  <h4 className="model3d-sub">Vật liệu</h4>
+                  <div className="mat-grid" role="group" aria-label="Vật liệu">
+                    {MATERIAL_LIBRARY.map((mt) => (
+                      <button key={mt.id} className={selInfo.material === mt.id ? 'mat on' : 'mat'} title={mt.name} aria-label={`Vật liệu ${mt.name}`} onClick={() => { const next = setFaceMaterial(model, selInfo.ids, model.materials?.[mt.id] ?? mt); apply(next); void recordPaint(next, selInfo.groups, props.link?.projectId) }}>
+                        <img src={thumbFor(mt)} alt="" />
+                      </button>
+                    ))}
+                    {Object.values(model.materials ?? {}).filter((mt) => mt.texture).map((mt) => (
+                      <button key={mt.id} className={selInfo.material === mt.id ? 'mat on' : 'mat'} title={mt.name} aria-label={`Vật liệu ${mt.name}`} onClick={() => apply(setFaceMaterial(model, selInfo.ids, mt))}>
+                        <img src={thumbFor(mt)} alt="" />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="chips">
+                    <button className="chip" onClick={() => void pickTexture()}>Ảnh vân…</button>
+                    <button className="chip" title="Gỗ, đá, vải, kim loại thật từ Poly Haven và ambientCG (CC0), lưu offline" onClick={() => setMatLib(true)}>Kho vật liệu thật…</button>
+                    {selInfo.hasMaterial && <button className="chip" onClick={() => apply(setFaceMaterial(model, selInfo.ids, undefined))}>Bỏ vật liệu</button>}
+                  </div>
+                  {selInfo.material && model.materials?.[selInfo.material] && (() => {
+                    const mt = model.materials[selInfo.material]!
+                    const id = selInfo.material!
+                    const slider = (key: 'roughness' | 'metalness' | 'bump' | 'transmission' | 'clearcoat' | 'sheen', label: string, value: number) => (
+                      <div className="field" key={key}><label htmlFor={`mat-${key}`}>{label}: {Math.round(value * 100)}%</label>
+                        <input id={`mat-${key}`} type="range" min={0} max={1} step={0.05} value={value} onChange={(e) => apply(updateMaterial(model, id, { [key]: Number(e.target.value) }))} />
+                      </div>
+                    )
+                    return (
+                      <>
+                        <div className="field"><label htmlFor="matsize">{mt.name}: cỡ vân (mm)</label>
+                          <div className="input-wrap"><input id="matsize" type="number" min={10} step={10} value={mt.size} onChange={(e) => { const v = Number(e.target.value); if (v >= 10) apply(updateMaterial(model, id, { size: v })) }} /></div>
+                        </div>
+                        <div className="field"><label htmlFor="matcolor">Màu nền</label>
+                          <div className="input-wrap"><input id="matcolor" type="color" value={mt.color} onChange={(e) => apply(updateMaterial(model, id, { color: e.target.value }))} /></div>
+                        </div>
+                        <div className="field"><label htmlFor="matcode">Mã màu / mã vật liệu</label>
+                          <div className="input-wrap"><input id="matcode" placeholder="vd RAL 9010, Jotun 1024" maxLength={60} value={mt.code ?? ''} onChange={(e) => apply(updateMaterial(model, id, { code: e.target.value || undefined }))} /></div>
+                        </div>
+                        <details className="mat-pbr">
+                          <summary>Chất liệu thật (PBR)</summary>
+                          {slider('roughness', 'Độ nhám', mt.roughness ?? 0.8)}
+                          {slider('metalness', 'Kim loại', mt.metalness ?? 0)}
+                          {slider('bump', 'Độ nổi vân', bumpOf(mt))}
+                          {slider('clearcoat', 'Phủ bóng', mt.clearcoat ?? 0)}
+                          {slider('sheen', 'Ánh lông vải', mt.sheen ?? 0)}
+                          {slider('transmission', 'Trong suốt (kính)', mt.transmission ?? 0)}
+                          {!pbr && <p className="hint">Bật "Hiển thị thật" để thấy các thông số này.</p>}
+                        </details>
+                        <div className="chips">
+                          <button className="chip" title="Lưu vật liệu này vào kho mẫu màu: tự đánh mã và viết mô tả" onClick={() => {
+                            const role = selInfo.groups.length === 1 ? model.groups[selInfo.groups[0]!]?.role : undefined
+                            void window.sdraw.recordSwatches([{ material: mt, ctx: { ...(role ? { role, partId: selInfo.groups[0] } : {}), ...(model.productSkill ? { modelSkill: model.productSkill } : {}), ...(props.link?.projectId ? { projectId: props.link.projectId } : {}) } }])
+                              .then((r) => { if (r[0]) notify(`Đã lưu mẫu ${r[0].code}: ${r[0].description}`) }).catch((e: Error) => notify(e.message, 'error'))
+                          }}>Lưu vào kho mẫu màu</button>
+                        </div>
+                      </>
+                    )
+                  })()}
+                </>
+              )}
+            <PartsPanel model={model} selected={[...selected].filter((id) => model.faces[id])} apply={apply} select={(ids) => setSelected(new Set(ids))} notify={notify} projectId={props.link?.projectId} />
+            </>
+          )}
+          {sideTab === 'ai' && (
+            <>
+              <AiPanel notify={notify} onRunSkill={async (s, p) => { try { const r = await runSkillHere(s, p); notify(r.text) } catch (e) { notify((e as Error).message, 'error') } }} />
+            </>
+          )}
+          {sideTab === 'out' && (
+            <>
+              <h3>Render</h3>
+              <div className="chips">
+                <button className="chip" title="Dò tia trên GPU của máy: bóng mềm, phản xạ, kính trong; không cần mạng" disabled={!faceList(model).length} onClick={() => {
+                  // Render cần vật liệu PBR và không có màu tô chọn
+                  setSelected(new Set()); setPbr(true)
+                  requestAnimationFrame(() => requestAnimationFrame(() => setQuickRender(true)))
+                }}>Render…</button>
+              </div>
+              <h3>Tệp 3D</h3>
+              <div className="chips">
+                <button className="chip" title="glTF chuẩn SDraw Asset v1: mỗi thành phần một nút, kèm vai trò, vật liệu, mã màu" onClick={() => void exportAs('glb')}>GLB</button>
+                <button className="chip" title="Gói SDraw Asset: model.glb + manifest.json + ảnh đại diện, để chia sẻ hoặc đưa lên kho" onClick={() => void exportAs('sdrawpack')}>Gói .sdrawpack</button>
+                <button className="chip" onClick={() => void exportAs('obj')}>OBJ</button>
+                <button className="chip" onClick={() => void exportAs('stl')}>STL</button>
+                <button className="chip" onClick={() => void save(true)}>Lưu thành…</button>
+              </div>
+              <SheetPanel model={model} name={name} notify={notify} perspective={perspectiveShot} />
+            </>
+          )}
+          </div>
         </aside>
       </div>
       <div className="row model3d-status">
@@ -1077,6 +1433,29 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
         </label>
       </div>
       {cloudDlg === 'open' && <CloudOpenDialog onOpen={(id) => void cloudOpen(id)} onClose={() => setCloudDlg(null)} onNotice={notify} />}
+      {quickRender && (
+        <Suspense fallback={null}><QuickRender name={name} onClose={() => setQuickRender(false)} onNotice={notify} getView={() => {
+          const t = three.current
+          if (!t) return null
+          const el = t.renderer.domElement
+          return { model: t.model, camera: t.camera, target: t.controls.target.clone(), width: el.clientWidth, height: el.clientHeight }
+        }} getGlb={async () => writeAsset(modelRef.current, await glbImages(modelRef.current.materials), { name: name || 'Model S Draw', generator: `S Draw ${APP_VERSION}` }).glb} /></Suspense>
+      )}
+      {matLib && (
+        <MaterialLibDialog onClose={() => setMatLib(false)} onNotice={notify} onPick={(mt) => {
+          const m = modelRef.current
+          const ids = [...selected].filter((id) => m.faces[id])
+          if (!ids.length) { notify('Chọn mặt hoặc thành phần cần đổ vật liệu trước.'); return }
+          const groups = [...new Set(ids.map((id) => m.faces[id]!.group).filter((g): g is string => !!g))]
+          const next = setFaceMaterial(m, ids, mt)
+          apply(next); void recordPaint(next, groups, props.link?.projectId)
+          setMatLib(false)
+          notify(`Đã đổ "${mt.name}" (${mt.credit}). Chỉnh cỡ vân ở bảng bên nếu cần.`)
+        }} />
+      )}
+      {dropImage && (
+        <ImageTo3dDialog image={dropImage} defaultSkill={model.productSkill} onClose={() => setDropImage(null)} onNotice={notify} onGlb={onWhiteModel} />
+      )}
       {cloudDlg === 'gen3d' && (
         <Gen3dDialog onClose={() => setCloudDlg(null)} onNotice={notify}
           onGlb={(data, nm) => {
@@ -1094,19 +1473,6 @@ export function Model3DView(props: { doc: SdrawDoc; link: { projectId: string; r
           } : undefined} />
       )}
       {cloudDlg === 'store' && <StorePublishDialog model={model} name={name} onClose={() => setCloudDlg(null)} onNotice={notify} />}
-      {sheetSvg && (
-        <div className="sheet-modal" role="dialog" aria-label="Xem bản vẽ" onClick={() => setSheetSvg(null)}>
-          <div className="sheet-box" onClick={(e) => e.stopPropagation()}>
-            <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(sheetSvg)}`} alt="Bản vẽ" />
-            <div className="row">
-              <span className="grow hint">Khổ A3 ngang. Ghi thêm kích thước bằng công cụ Kích thước (D).</span>
-              <button className="btn" onClick={() => void exportSheet('pdf')}>Xuất PDF bản vẽ</button>
-              <button className="btn" onClick={() => void exportSheet('dxf')}>Xuất DXF bản vẽ</button>
-              <button className="btn" onClick={() => setSheetSvg(null)}>Đóng</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

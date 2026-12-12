@@ -158,12 +158,12 @@ export type FurnitureCategory = 'Sofa' | 'Bàn' | 'Ghế' | 'Giường' | 'Kệ 
 // ---- Giường, kệ sách, tủ áo: nhìn từ trên xuống, khung ngoài kéo nút được ----
 
 export const BED_SPECS: ParamSpec[] = [
-  { key: 'width', label: 'Rộng', min: 800, max: 2400 },
-  { key: 'depth', label: 'Dài', min: 1600, max: 2400 },
-  { key: 'height', label: 'Cao (cả đầu giường)', min: 300, max: 1500 },
+  { key: 'width', label: 'Rộng nệm', min: 800, max: 2400 },
+  { key: 'depth', label: 'Dài nệm', min: 1600, max: 2400 },
+  { key: 'height', label: 'Cao đầu giường', min: 300, max: 1500 },
   { key: 'headboard', label: 'Dày đầu giường', min: 40, max: 300 }
 ]
-export const BED_DEFAULTS: Record<string, number> = { width: 1600, depth: 2000, height: 1000, headboard: 80 }
+export const BED_DEFAULTS: Record<string, number> = { width: 1600, depth: 2000, height: 1100, headboard: 80 }
 
 export const SHELF_SPECS: ParamSpec[] = [
   { key: 'width', label: 'Rộng', min: 300, max: 4000 },

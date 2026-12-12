@@ -1,11 +1,12 @@
 /**
  * Dựng hình 3D từ bản phác thảo (nhìn từ trên xuống, mm, y hướng xuống).
- * - Mẫu nội thất có thông số (sofa, bàn, ghế, giường, kệ, tủ) và chưa kéo nút tay: dựng theo từng bộ phận (partsFor).
+ * - Mẫu nội thất có thông số (sofa, bàn, ghế, giường, kệ, tủ) và chưa kéo nút tay: dựng thành sản phẩm theo block
+ *   (products.ts): mỗi bộ phận có vai trò, vật liệu, và giữ thông số để sửa lại.
  * - Còn lại (vẽ tự do, đã sửa nút tay): đùn mọi hình khép kín lên chiều cao của mẫu.
  * Mỗi bộ phận / hình là một nhóm. Trục mô hình: X sang phải, Y = -y bản vẽ, Z lên.
  */
-import { addPolygon, addBox, faceList, pushPull, type Model3, type Vec3 } from './model3d'
-import { partsFor, type Part } from './parts'
+import { addPolygon, faceList, pushPull, type Model3, type Vec3 } from './model3d'
+import { buildProduct, productGroups, sketchProduct, updateProduct } from './products'
 import { isSharp, outlineBounds, type Pt, type Shape, type SketchDoc } from './shapes'
 
 export const DEFAULT_HEIGHT_MM = 750
@@ -42,7 +43,7 @@ export function shapeOutline(s: Shape, segments = 12): Pt[] {
 }
 
 /** Đùn một đa giác nằm ngang từ cao độ z lên h, gom thành nhóm. */
-function extrude(m: Model3, pts: Vec3[], h: number, name: string, color: string): { model: Model3; groupId: string } {
+export function extrude(m: Model3, pts: Vec3[], h: number, name: string, color: string): { model: Model3; groupId: string } {
   const tmp = `__sk${m.seq}`
   const r = addPolygon(m, pts, { group: tmp, color, normal: [0, 0, -1] })
   const model = pushPull(r.model, r.faceId, -h)
@@ -53,42 +54,29 @@ function extrude(m: Model3, pts: Vec3[], h: number, name: string, color: string)
   return { model: out, groupId }
 }
 
-function addPart(m: Model3, p: Part, o: Vec3, label: string): { model: Model3; groupId: string } {
-  const name = `${label}: ${p.name}`
-  if (p.kind === 'ellipse') {
-    const cx = p.x + p.w / 2, cy = p.y + p.d / 2
-    const pts: Vec3[] = Array.from({ length: 32 }, (_, i) => {
-      const a = (2 * Math.PI * i) / 32
-      return [o[0] + cx + (p.w / 2) * Math.cos(a), o[1] - (cy + (p.d / 2) * Math.sin(a)), o[2] + p.z]
-    })
-    return extrude(m, pts, p.h, name, PART_COLOR)
-  }
-  return addBox(m, [o[0] + p.x + p.w / 2, o[1] - (p.y + p.d / 2), o[2] + p.z], p.w, p.d, p.h, { name, color: PART_COLOR })
-}
-
 export interface Sketch3dResult {
   model: Model3
   groupIds: string[]
   mode: 'parts' | 'extrude'
   /** Số hình không dựng được (hở, tự cắt, quá nhỏ) */
   skipped: number
+  /** Sản phẩm dựng theo thông số (mode 'parts') */
+  productId?: string
+  /** Đã dựng lại sản phẩm có sẵn từ cùng bản phác thảo (thay vì thêm món mới) */
+  updated?: boolean
 }
 
 /** Thêm hình 3D dựng từ bản phác thảo vào mô hình m, đặt góc trái phía sau của món tại `origin`. */
-export function addSketchTo3d(m: Model3, doc: SketchDoc, origin: Vec3 = [0, 0, 0]): Sketch3dResult {
+export function addSketchTo3d(m: Model3, doc: SketchDoc, origin: Vec3 = [0, 0, 0], opts: { replace?: boolean } = {}): Sketch3dResult {
   const label = doc.name || 'Phác thảo'
-  const groupIds: string[] = []
-  const parts = doc.manualEdits ? null : partsFor(doc)
-  if (parts && parts.length) {
-    let model = m
-    for (const p of parts) {
-      if (p.w < 1 || p.d < 1 || p.h < 1) continue
-      const r = addPart(model, p, origin, label)
-      model = r.model
-      groupIds.push(r.groupId)
-    }
-    return { model, groupIds, mode: 'parts', skipped: 0 }
+  const prod = sketchProduct(doc)
+  if (prod) {
+    // Gửi lại cùng bản phác thảo: sửa thông số món đã dựng, giữ chỗ đặt và màu
+    const same = opts.replace ? Object.values(m.products ?? {}).find((p) => p.source === label && p.block === prod.block && productGroups(m, p.id).length) : undefined
+    const r = same ? updateProduct(m, same.id, prod.params) : buildProduct(m, prod.block, prod.params, origin, 0, label, label)
+    return { model: r.model, groupIds: r.groupIds, mode: 'parts', skipped: 0, productId: r.productId, ...(same ? { updated: true } : {}) }
   }
+  const groupIds: string[] = []
   const b = outlineBounds(doc)
   const ox = b?.minX ?? 0, oy = b?.minY ?? 0
   const h = doc.heightMm > 0 ? doc.heightMm : DEFAULT_HEIGHT_MM

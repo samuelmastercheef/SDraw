@@ -1,9 +1,14 @@
 import type { AiFile } from '../core/aiTools'
 import type { Skill } from '../core/skills'
-import type { Model3 } from '../core/model3d'
+import type { Swatch, SwatchContext } from '../core/swatches'
+import type { LibItem } from '../core/materialLib'
+import type { UserBlock } from '../core/blocks'
+import type { Material3, Model3 } from '../core/model3d'
 import type { SketchDoc } from '../core/shapes'
 import type { Sample, SdrawDoc } from '../core/types'
 import type { HouseRoom } from '../core/neonplan'
+import type { AMsg } from '../core/assistant'
+import type { LlmConfig } from '../core/localLlm'
 
 export interface ImportItem {
   fileName: string
@@ -98,7 +103,7 @@ export interface SdrawApi {
   // ---- Cổng tạo hình 3D và công cụ trên máy ----
   gen3dStatus(): Promise<{ providers: { id: string; hasKey: boolean }[]; encryption: boolean }>
   gen3dSetKey(provider: string, key: string | null): Promise<boolean>
-  gen3dRun(req: { provider: string; prompt?: string; image?: string }): Promise<Gen3dResultMsg>
+  gen3dRun(req: { provider: string; prompt?: string; image?: string; shapeOnly?: boolean }): Promise<Gen3dResultMsg>
   gen3dCancel(): Promise<void>
   onGen3dProgress(cb: (p: { provider: string; progress: number; text: string }) => void): () => void
   toolsStatus(): Promise<ToolsStatusMsg>
@@ -110,6 +115,24 @@ export interface SdrawApi {
   onToolsError(cb: (msg: string) => void): () => void
   /** Mở trang tìm kiếm 3D Warehouse bằng trình duyệt của máy. Người dùng tự đăng nhập và tải bằng tài khoản SketchUp của mình. */
   openWarehouse(query: string): Promise<void>
+  // ---- Trợ lý (Chat thiết kế) ----
+  /** Bộ lệnh của S Draw (cùng sổ với cổng MCP) cho Trợ lý */
+  assistantTools(): Promise<AssistantToolDef[]>
+  /** Chạy một lệnh cho Trợ lý; confirmed = người dùng đã bấm đồng ý trong khung chat */
+  assistantCall(name: string, args: Record<string, unknown>, mode: 'read' | 'edit' | 'full', confirmed: boolean): Promise<{ text: string; isError: boolean; image?: string }>
+  assistantChats(): Promise<ChatRec[]>
+  assistantSaveChats(chats: ChatRec[]): Promise<void>
+  /** Tài liệu của S Draw (thư mục Tài liệu/S Draw và file mở gần đây) */
+  docsList(kind?: string, query?: string): Promise<DocEntry[]>
+  docsOpen(path: string, reveal?: boolean): Promise<DocOpenResult>
+  /** Model trò chuyện trên máy (Ollama) */
+  llmStatus(): Promise<LlmStatus>
+  llmSetConfig(patch: Partial<LlmConfig>): Promise<LlmStatus>
+  llmStart(): Promise<LlmStatus>
+  /** Tải model về máy; chỉ gọi sau khi người dùng bấm đồng ý */
+  llmPull(model: string): Promise<LlmStatus>
+  llmChat(messages: AMsg[], tools: { name: string; description: string; input_schema: Record<string, unknown> }[], context: string): Promise<{ ok: true; content: import('../core/assistant').ABlock[] } | { ok: false; error: string }>
+  onLlmProgress(cb: (p: LlmStatus['pulling']) => void): () => void
   listProjects(): Promise<ProjectRec[]>
   saveProject(p: ProjectRec): Promise<void>
   deleteProject(id: string): Promise<void>
@@ -128,13 +151,31 @@ export interface SdrawApi {
   aiStatus(): Promise<AiGatewayStatus>
   aiSetEnabled(on: boolean): Promise<AiGatewayStatus>
   aiNewToken(): Promise<AiGatewayStatus>
+  /** Mức quyền cho AI: read, edit, full */
+  aiSetMode(mode: 'read' | 'edit' | 'full'): Promise<AiGatewayStatus>
+  /** Thêm S Draw vào cấu hình Claude Desktop; trả về đường dẫn file đã ghi */
+  aiInstallClaudeDesktop(): Promise<string>
   onAiCall(cb: (call: AiCall) => void): () => void
-  aiResult(r: { id: number; ok: boolean; text: string; data?: Record<string, unknown>; file?: AiFile }): void
+  aiResult(r: { id: number; ok: boolean; text: string; data?: Record<string, unknown>; file?: AiFile; files?: AiFile[]; image?: string }): void
   /** Kho skill */
   listSkills(): Promise<Skill[]>
   saveSkill(s: Skill): Promise<Skill>
   deleteSkill(id: string): Promise<boolean>
   onSkillsChanged(cb: () => void): () => void
+  /** Kho mẫu màu: tự đánh mã, tự mô tả, đếm lần dùng theo vai trò để gợi ý */
+  /** Kho vật liệu thật CC0: tìm theo nguồn (hoặc 'cached' là các vật liệu đã tải, dùng offline) */
+  matlibList(q: { source: 'polyhaven' | 'ambientcg' | 'cached'; q?: string; category?: string; offset?: number }): Promise<{ items: (LibItem & { cached?: boolean })[]; total: number; offline: boolean }>
+  /** Tải (hoặc lấy bản đã lưu) ảnh màu, pháp tuyến, độ nhám, dạng data URL */
+  matlibGet(item: LibItem): Promise<{ item: LibItem; color: string; normal?: string; rough?: string }>
+  /** Render chuẩn bằng Blender Cycles chạy ngầm; path rỗng là chưa cài Blender */
+  blenderStatus(): Promise<{ path: string }>
+  blenderRender(req: { glb: Uint8Array; width: number; height: number; samples: number; light: string; camera: { position: [number, number, number]; target: [number, number, number]; fovDeg: number }; device?: 'auto' | 'cpu' }): Promise<{ png: Uint8Array; path: string }>
+  cancelRender(): Promise<boolean>
+  onRenderProgress(cb: (p: { stage?: string; samples?: [number, number] }) => void): () => void
+  listSwatches(): Promise<Swatch[]>
+  recordSwatches(items: { material: Material3; ctx?: SwatchContext }[]): Promise<Swatch[]>
+  editSwatch(code: string, patch: { name?: string; description?: string; tags?: string[]; material?: Material3 }): Promise<Swatch>
+  deleteSwatch(code: string): Promise<boolean>
   scanFolder(): Promise<{ folder: string; paths: string[]; truncated: boolean } | null>
   openDoc(): Promise<{ doc: SdrawDoc; path: string } | null>
   /** path = null: hỏi nơi lưu. Trả về đường dẫn đã lưu, hoặc null nếu huỷ */
@@ -155,9 +196,14 @@ export interface SdrawApi {
   saveModel3d(model: Model3, name: string, path: string | null): Promise<string | null>
   openModel3d(): Promise<{ model: Model3; name: string; path: string } | null>
   /** Xuất mô hình 3D: OBJ/STL là văn bản, GLB là nhị phân */
-  exportModel3d(kind: 'obj' | 'stl' | 'glb' | 'dxf' | 'svg' | 'pdf', data: string | Uint8Array, name: string): Promise<string | null>
+  exportModel3d(kind: 'obj' | 'stl' | 'glb' | 'sdrawpack' | 'png' | 'dxf' | 'svg' | 'pdf' | 'csv', data: string | Uint8Array, name: string): Promise<string | null>
+  /** Kho block của người dùng (userData/blocks) */
+  listBlocks(): Promise<UserBlock[]>
+  saveBlock(b: { name: string; category?: string; model: Model3; thumb?: string; size?: [number, number, number] }): Promise<UserBlock>
+  loadBlock(id: string): Promise<Model3 | null>
+  deleteBlock(id: string): Promise<boolean>
   /** Chọn file .obj, .stl hoặc .glb để đưa vào mô hình */
-  importModel3d(): Promise<{ name: string; kind: 'obj' | 'stl' | 'glb'; data: Uint8Array } | null>
+  importModel3d(): Promise<{ name: string; kind: 'obj' | 'stl' | 'glb' | 'sdrawpack'; data: Uint8Array } | null>
   /** Ảnh mặt bằng hoặc ảnh tham khảo để đặt làm nền khi vẽ (PNG/JPG/PDF, tối đa 15 MB; PDF lấy trang đầu) */
   openReferenceImage(): Promise<ReferenceImage | null>
   /** Chọn file .obj hoặc .glb trên máy để xem trước 3D; file không rời máy. */
@@ -172,8 +218,14 @@ export interface SdrawApi {
   net(method: string, path: string, body?: unknown): Promise<NetResult>
 }
 
-export interface AiGatewayStatus { enabled: boolean; running: boolean; url: string; token: string; error: string | null; lastCall: string | null }
-export interface AiCall { id: number; name: string; args: Record<string, unknown>; skill?: Skill }
+export interface AiGatewayStatus {
+  enabled: boolean; running: boolean; url: string; token: string; error: string | null; lastCall: string | null
+  mode: 'read' | 'edit' | 'full'
+  log: { at: number; tool: string; ok: boolean; ms: number; note: string }[]
+  stdio: { command: string; args: string[]; env: Record<string, string> }
+  claudeDesktopConfig: string
+}
+export interface AiCall { id: number; name: string; args: Record<string, unknown>; skill?: Skill; /** Dữ liệu kèm (GLB do công cụ tạo hình trả về) */ data?: Uint8Array }
 
 export type Gen3dResultMsg = { kind: 'glb'; name: string; data: Uint8Array } | { kind: 'image'; name: string; dataUrl: string }
 
@@ -189,3 +241,13 @@ export interface ToolsStatusMsg {
   job: { running: boolean; order: string[]; done: string[]; failed: { id: string; error: string }[]; current: string | null } | null
   hunyuanRunning: boolean
 }
+
+export interface AssistantToolDef { name: string; description: string; inputSchema: Record<string, unknown>; access: 'read' | 'edit' | 'files' | 'paid'; title?: string }
+export interface ChatRec { id: string; title: string; updatedAt: number; projectId?: string | null; pinned?: boolean; messages: AMsg[] }
+export interface DocEntry { path: string; name: string; kind: 'drawing' | 'model' | 'sketch' | 'export' | 'image'; size: number; modified: number; recent: boolean }
+export type DocOpenResult =
+  | { kind: 'drawing'; path: string; doc: SdrawDoc }
+  | { kind: 'sketch'; path: string; doc: SketchDoc }
+  | { kind: 'model'; path: string; model: Model3; name: string }
+  | { kind: 'external' | 'shown'; path: string }
+export interface LlmStatus { config: LlmConfig; installed: boolean; running: boolean; models: string[]; ready: boolean; pulling: { model: string; percent: number; text: string } | null }

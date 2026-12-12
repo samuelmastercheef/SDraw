@@ -1,10 +1,11 @@
-import ExcelJS from 'exceljs'
 import { buildBom, SOURCE_LABEL } from '../core/bom'
 import type { Sample, SdrawDoc } from '../core/types'
 
 /** Bảng kê Excel: món chưa báo giá để trống ô giá và không vào tổng. */
 export async function writeBomXlsx(doc: SdrawDoc, samples: Sample[], file: string): Promise<void> {
   const bom = buildBom(doc, samples)
+  // exceljs nặng: chỉ nạp khi xuất Excel
+  const ExcelJS = (await import('exceljs')).default
   const wb = new ExcelJS.Workbook()
   const ws = wb.addWorksheet('Bảng kê')
   ws.columns = [

@@ -5,7 +5,8 @@
  */
 import type { AiCall } from '../preload/api'
 
-type Handler = (call: AiCall) => Promise<{ ok: boolean; text: string; data?: Record<string, unknown>; file?: import('@core/aiTools').AiFile }>
+type AiFile = import('@core/aiTools').AiFile
+type Handler = (call: AiCall) => Promise<{ ok: boolean; text: string; data?: Record<string, unknown>; file?: AiFile; files?: AiFile[]; image?: string }>
 
 let handler: Handler | null = null
 const queue: AiCall[] = []

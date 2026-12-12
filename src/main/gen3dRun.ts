@@ -9,6 +9,8 @@ export interface Gen3dRequest {
   prompt?: string
   /** data URL ảnh đầu vào */
   image?: string
+  /** Chỉ dựng hình, không tô vân (model trắng để tách thành phần và đổ màu thật) */
+  shapeOnly?: boolean
 }
 
 export type Gen3dResult = { kind: 'glb'; name: string; data: Uint8Array } | { kind: 'image'; name: string; dataUrl: string }
@@ -92,10 +94,10 @@ export async function runGen3d(req: Gen3dRequest, deps: Gen3dDeps): Promise<Gen3
       const token = ((await up.json()) as { data?: { file_token?: string } }).data?.file_token
       if (!token) throw new Error('Tripo không trả mã tệp')
       path = '/generation/image-to-model'
-      body = { input: token, model: TRIPO_MODEL, texture: true, pbr: true }
+      body = { input: token, model: TRIPO_MODEL, texture: !req.shapeOnly, pbr: !req.shapeOnly }
     } else {
       path = '/generation/text-to-model'
-      body = { prompt, model: TRIPO_MODEL, texture: true, pbr: true }
+      body = { prompt, model: TRIPO_MODEL, texture: !req.shapeOnly, pbr: !req.shapeOnly }
     }
     const res = await f(`${TRIPO_BASE}${path}`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(body) })
     if (!res.ok) throw await errOf(res, 'Tripo')
@@ -115,7 +117,7 @@ export async function runGen3d(req: Gen3dRequest, deps: Gen3dDeps): Promise<Gen3
     const [create, get] = image
       ? [`${MESHY_BASE}/openapi/v1/image-to-3d`, `${MESHY_BASE}/openapi/v1/image-to-3d/`]
       : [`${MESHY_BASE}/openapi/v2/text-to-3d`, `${MESHY_BASE}/openapi/v2/text-to-3d/`]
-    const body = image ? { image_url: req.image, should_texture: true, target_formats: ['glb'] } : { mode: 'preview', prompt, target_formats: ['glb'] }
+    const body = image ? { image_url: req.image, should_texture: !req.shapeOnly, target_formats: ['glb'] } : { mode: 'preview', prompt, target_formats: ['glb'] }
     const res = await f(create, { method: 'POST', headers, body: JSON.stringify(body) })
     if (!res.ok) throw await errOf(res, 'Meshy')
     const id = ((await res.json()) as { result?: string }).result
@@ -129,12 +131,12 @@ export async function runGen3d(req: Gen3dRequest, deps: Gen3dDeps): Promise<Gen3
   }
 
   if (p.id === 'hunyuan-local') {
-    progress(5, 'Hunyuan3D đang dựng trên máy (vài phút)…')
+    progress(5, req.shapeOnly ? 'Hunyuan3D đang dựng hình trắng trên máy (một đến vài phút)…' : 'Hunyuan3D đang dựng trên máy (vài phút)…')
     let res: Response
     try {
       res = await f(`${p.localUrl}/generate`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(image ? { image: req.image!.split(',')[1], type: 'glb' } : { text: prompt, type: 'glb' }),
+        body: JSON.stringify({ ...(image ? { image: req.image!.split(',')[1] } : { text: prompt }), type: 'glb', texture: !req.shapeOnly }),
         signal: AbortSignal.timeout(deps.timeoutMs ?? 15 * 60_000)
       })
     } catch { throw new Error('Máy chủ Hunyuan3D chưa chạy. Bấm "Chạy máy chủ Hunyuan" rồi thử lại.') }

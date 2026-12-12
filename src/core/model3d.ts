@@ -7,6 +7,7 @@
  * Cạnh không lưu riêng: hai mặt chung cạnh khi dùng chung hai đỉnh liên tiếp.
  * Mặt có thể có lỗ (vẽ hình nằm trong mặt): vòng lỗ đi ngược chiều vòng ngoài.
  */
+import { asFront, type FrontLayout } from './front'
 
 export type Vec3 = [number, number, number]
 
@@ -30,6 +31,37 @@ export interface Group3 {
   component?: string
   /** Hệ toạ độ riêng của bản cấu kiện: điểm thế giới = o + x·lx + y·ly + z·lz */
   frame?: Frame3
+  /** Vai trò khi nhóm là một thành phần của sản phẩm (id trong PART_SKILLS: chan, mat-ban, canh...) */
+  role?: string
+  /** Nhóm là một bộ phận của sản phẩm dựng theo thông số (id trong Model3.products) */
+  product?: string
+}
+
+/** Sản phẩm dựng theo thông số (block): giữ thông số để sửa kích thước rồi dựng lại tại chỗ, giữ màu (products.ts). */
+export interface Product3 {
+  id: string
+  /** id block trong blocks.ts */
+  block: string
+  name: string
+  params: Record<string, number>
+  /** Góc trái phía sau (mm) và góc xoay quanh trục đứng (độ) */
+  at: Vec3
+  rotation: number
+  /** Các nhóm bộ phận hiện tại */
+  groups: string[]
+  /** Góc nhỏ nhất khung bao lúc dựng: món bị dời bằng công cụ Di chuyển thì dựng lại theo chỗ mới */
+  ref?: Vec3
+  /** Tên bản phác thảo đã sinh ra sản phẩm, để dựng lại đúng chỗ khi gửi phác thảo lần nữa */
+  source?: string
+  /** Cách chia mặt trước (tủ, kệ): khoang treo, đợt, ngăn kéo, hộc mở, cánh kính (front.ts) */
+  front?: FrontLayout
+}
+
+/** Phương án màu: vật liệu hoặc màu của từng thành phần (nhóm), lưu đủ vật liệu để áp lại được. */
+export interface ColorVariant3 {
+  id: string
+  name: string
+  paints: Record<string, { color?: string; material?: Material3 }>
 }
 
 /** Hệ toạ độ affine của một bản cấu kiện (có thể xoay, co giãn, lật). */
@@ -66,6 +98,26 @@ export interface Material3 {
   roughness?: number
   /** Độ kim loại 0..1 (mặc định 0) */
   metalness?: number
+  /** Độ nổi vân 0..1: tạo bản đồ pháp tuyến từ vân (mặc định theo loại vân, 0 là phẳng) */
+  bump?: number
+  /** Độ trong suốt kiểu kính 0..1 (KHR_materials_transmission) */
+  transmission?: number
+  /** Chiết suất 1..2.5 (kính 1.5, nước 1.33) */
+  ior?: number
+  /** Lớp phủ bóng 0..1 (sơn PU bóng, đá đánh bóng, gỗ phủ sơn) */
+  clearcoat?: number
+  /** Độ nhám lớp phủ 0..1 */
+  clearcoatRoughness?: number
+  /** Ánh lông vải 0..1 (nỉ, nhung, vải bố) */
+  sheen?: number
+  /** Mã màu hoặc mã vật liệu thật (vd "RAL 9010", "Jotun 1024"), để tra và đưa vào bảng kê */
+  code?: string
+  /** Bản đồ pháp tuyến thật (data URL, kiểu OpenGL), thay cho bản tính từ vân */
+  normalMap?: string
+  /** Bản đồ độ nhám thật (data URL, ảnh xám), nhân với roughness */
+  roughnessMap?: string
+  /** Nguồn và giấy phép (vd "Poly Haven, CC0") */
+  credit?: string
 }
 
 /** Đường ghi kích thước: đo từ a tới b, đường kích thước đi qua p (song song ab). */
@@ -87,6 +139,12 @@ export interface Model3 {
   dims?: Record<string, Dim3>
   /** Định nghĩa cấu kiện dùng lại */
   components?: Record<string, ComponentDef>
+  /** Phương án màu theo thành phần */
+  variants?: Record<string, ColorVariant3>
+  /** Loại sản phẩm (id skill loại model, vd 'wardrobe'), để nhận vai trò và gợi ý màu */
+  productSkill?: string
+  /** Sản phẩm dựng theo thông số */
+  products?: Record<string, Product3>
   /** Bộ đếm cấp id */
   seq: number
 }
@@ -117,7 +175,7 @@ export function emptyModel(): Model3 {
 
 /** Bản nháp: chép nông các bảng để sửa mà không đụng mô hình cũ. */
 function draft(m: Model3): Model3 {
-  return { version: 1, vertices: { ...m.vertices }, faces: { ...m.faces }, groups: { ...m.groups }, ...(m.materials ? { materials: { ...m.materials } } : {}), ...(m.dims ? { dims: { ...m.dims } } : {}), ...(m.components ? { components: { ...m.components } } : {}), seq: m.seq }
+  return { version: 1, vertices: { ...m.vertices }, faces: { ...m.faces }, groups: { ...m.groups }, ...(m.materials ? { materials: { ...m.materials } } : {}), ...(m.dims ? { dims: { ...m.dims } } : {}), ...(m.components ? { components: { ...m.components } } : {}), ...(m.variants ? { variants: { ...m.variants } } : {}), ...(m.productSkill ? { productSkill: m.productSkill } : {}), ...(m.products ? { products: { ...m.products } } : {}), seq: m.seq }
 }
 
 /** Màu và vật liệu của mặt, để chép sang các mặt sinh ra từ nó. */
@@ -1154,6 +1212,23 @@ export function isModel3(x: unknown): x is Model3 {
     if (typeof m.materials !== 'object' || !m.materials) return false
     for (const [id, mat] of Object.entries(m.materials)) if (!isMaterial3(mat) || mat.id !== id) return false
   }
+  if (m.products !== undefined) {
+    if (typeof m.products !== 'object' || !m.products) return false
+    for (const [id, p] of Object.entries(m.products)) {
+      if (!p || p.id !== id || typeof p.block !== 'string' || typeof p.name !== 'string' || !p.params || typeof p.params !== 'object' || !isVec(p.at) || typeof p.rotation !== 'number' || !Array.isArray(p.groups)) return false
+      if (!Object.values(p.params).every((v) => typeof v === 'number' && Number.isFinite(v))) return false
+      if (p.front !== undefined && !asFront(p.front)) return false
+    }
+  }
+  if (m.productSkill !== undefined && (typeof m.productSkill !== 'string' || !/^[a-z0-9-]{1,64}$/.test(m.productSkill))) return false
+  for (const g of Object.values(m.groups)) if (!g || (g.role !== undefined && (typeof g.role !== 'string' || !/^[a-z0-9-]{1,40}$/.test(g.role)))) return false
+  if (m.variants !== undefined) {
+    if (typeof m.variants !== 'object' || !m.variants) return false
+    for (const [id, v] of Object.entries(m.variants)) {
+      if (!v || v.id !== id || typeof v.name !== 'string' || !v.paints || typeof v.paints !== 'object') return false
+      for (const p of Object.values(v.paints)) if (!p || (p.color !== undefined && !/^#[0-9a-fA-F]{6}$/.test(p.color)) || (p.material !== undefined && !isMaterial3(p.material))) return false
+    }
+  }
   if (m.dims !== undefined) {
     if (typeof m.dims !== 'object' || !m.dims) return false
     for (const [id, d] of Object.entries(m.dims)) if (!d || d.id !== id || !isVec(d.a) || !isVec(d.b) || !isVec(d.p)) return false
@@ -1181,6 +1256,9 @@ export function isMaterial3(x: unknown): x is Material3 {
   return typeof t.id === 'string' && typeof t.name === 'string' && /^#[0-9a-fA-F]{6}$/.test(t.color) &&
     typeof t.size === 'number' && Number.isFinite(t.size) && t.size > 0 &&
     (t.pattern === undefined || PATTERNS.includes(t.pattern)) &&
-    (t.texture === undefined || (typeof t.texture === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(t.texture))) &&
-    unit(t.roughness) && unit(t.metalness)
+    [t.texture, t.normalMap, t.roughnessMap].every((u) => u === undefined || (typeof u === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(u))) &&
+    (t.credit === undefined || (typeof t.credit === 'string' && t.credit.length <= 120)) &&
+    unit(t.roughness) && unit(t.metalness) && unit(t.bump) && unit(t.transmission) && unit(t.clearcoat) && unit(t.clearcoatRoughness) && unit(t.sheen) &&
+    (t.ior === undefined || (typeof t.ior === 'number' && t.ior >= 1 && t.ior <= 2.5)) &&
+    (t.code === undefined || (typeof t.code === 'string' && t.code.length <= 60))
 }

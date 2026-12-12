@@ -268,6 +268,15 @@ describe('nhập xuất', () => {
     expect(isModel3(r.model)).toBe(true)
   })
 
+  it('nhập GLB giữ đúng trục: hộp không vuông về đúng rộng, sâu, cao', () => {
+    const r = importMesh(emptyModel(), 'glb', toGlb(rectBox(1000, 500, 200).model), 'Hộp dẹt')
+    const b = bounds(r.model)!
+    expect(b.max[0] - b.min[0]).toBeCloseTo(1000, 0)
+    expect(b.max[1] - b.min[1]).toBeCloseTo(500, 0)
+    expect(b.max[2] - b.min[2]).toBeCloseTo(200, 0)
+    expect(b.min[2]).toBeCloseTo(0, 0)
+  })
+
   it('kiểm tra tệp mô hình', () => {
     expect(isModel3(box())).toBe(true)
     expect(isModel3({ version: 1, seq: 1, vertices: {}, faces: { f1: { id: 'f1', loop: ['a', 'b', 'c'] } }, groups: {} })).toBe(false)

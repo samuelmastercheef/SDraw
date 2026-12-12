@@ -6,7 +6,7 @@ import type { SketchDoc } from '@core/shapes'
 import type { PickStats } from '@core/suggest'
 import type { Sample, SdrawDoc } from '@core/types'
 
-export type View = 'view3d' | 'model3d' | 'importplan' | 'export' | 'projects' | 'layout' | 'library' | 'sketch' | 'chat' | 'store' | 'admin' | 'settings'
+export type View = 'product' | 'view3d' | 'model3d' | 'importplan' | 'export' | 'projects' | 'layout' | 'library' | 'sketch' | 'chat' | 'store' | 'admin' | 'settings'
 
 export interface State {
   history: History<SdrawDoc>

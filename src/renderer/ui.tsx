@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 /** Ô nhập số: chỉ ghi vào bản vẽ khi rời ô hoặc nhấn Enter, để Hoàn tác không bị đầy. */
 export function NumberField(props: {
@@ -114,5 +114,23 @@ export function Section(props: { title: string; right?: ReactNode; children: Rea
       </div>
       {props.children}
     </section>
+  )
+}
+
+/** Nút mở danh sách lệnh (gom các lệnh ít dùng cho thanh công cụ gọn). Bấm một lệnh thì danh sách tự đóng. */
+export function Menu(props: { label: string; children: ReactNode; align?: 'left' | 'right'; title?: string; disabled?: boolean }) {
+  const ref = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) ref.current.open = false }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [])
+  return (
+    <details ref={ref} className={props.disabled ? 'menu disabled' : 'menu'}>
+      <summary className="btn" title={props.title} aria-disabled={props.disabled || undefined}>{props.label}<span className="caret" aria-hidden="true">▾</span></summary>
+      <div className={props.align === 'right' ? 'menu-pop right' : 'menu-pop'} role="menu" onClick={(e) => { if ((e.target as HTMLElement).closest('button')) ref.current!.open = false }}>
+        {props.children}
+      </div>
+    </details>
   )
 }
